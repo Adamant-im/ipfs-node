@@ -114,7 +114,6 @@ that cannot start Helia.
 
 This repository allows only:
 
-- `node-datachannel` — Helia depends on `@libp2p/webrtc`; the native binary is required to import the runtime
 - `esbuild` — VitePress documentation tooling
 - `fsevents` — optional macOS file watching for `npm run dev`
 
@@ -129,9 +128,11 @@ When a lockfile change introduces a package with an install script:
 4. Never install a runnable or testable tree with `--ignore-scripts`; that flag is only for the
    documentation-site and security-audit CI jobs, and for auditing
 
-A process that crashes with `Cannot find module '.../node_datachannel.node'` was installed without
-the native binary. Delete `node_modules`, run a normal `npm ci` that can reach GitHub releases, and
-confirm `node_modules/node-datachannel/build/Release/node_datachannel.node` exists before starting.
+Helia pulls `node-datachannel` through `@libp2p/webrtc`, but the current package carries no install
+script. Its N-API binary is distributed by the matching `@node-datachannel/<platform>` optional
+package from the npm registry. Do not omit optional dependencies or copy `node_modules` between
+platforms. A process that cannot load `node_datachannel.node` needs a clean `npm ci` for the target
+platform, followed by `node -e "import('node-datachannel')"` before startup.
 
 ## Validation Policy
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { HealthConfig } from '../src/config.js'
+import { collectHealthEvidence } from '../src/health/evidence.js'
 import { isCompatibleRound } from '../src/health/protocol.js'
 import { checkpointRound, evaluateHealth, refreshHealthSnapshot } from '../src/health/state.js'
 
@@ -274,6 +275,51 @@ describe('health checkpoint state', () => {
     assert.equal(result.snapshot.checks.storageFresh, false)
     assert.notEqual(result.snapshot.state, 'ready')
     assert.equal(result.completed, undefined)
+  })
+
+  it('captures storage before an attestation that overlaps a refresh', async () => {
+    const now = 12_345
+    let releaseAttestation: () => void = () => undefined
+    let markAttestationStarted: () => void = () => undefined
+    const attestationStarted = new Promise<void>((resolve) => {
+      markAttestationStarted = resolve
+    })
+    const attestationReleased = new Promise<void>((resolve) => {
+      releaseAttestation = resolve
+    })
+    let storage = {
+      updatedAt: now,
+      availableBytes: 2_000,
+      reservedBytes: 1_000
+    }
+
+    const evidencePromise = collectHealthEvidence(
+      now,
+      (timestamp) => ({ completedAt: timestamp, healthy: true }),
+      () => storage,
+      async () => {
+        markAttestationStarted()
+        await attestationReleased
+        return 1
+      }
+    )
+
+    await attestationStarted
+    storage = { ...storage, updatedAt: now + 1 }
+    releaseAttestation()
+    const evidence = await evidencePromise
+    const result = evaluateHealth(policy, {
+      ...healthy(now),
+      storageUpdatedAt: evidence.storage.updatedAt,
+      storageAvailableBytes: evidence.storage.availableBytes,
+      storageReservedBytes: evidence.storage.reservedBytes,
+      attestedPeers: evidence.attestedPeers
+    })
+
+    assert.equal(evidence.storage.updatedAt, now)
+    assert.equal(evidence.repair.completedAt, now)
+    assert.equal(result.snapshot.checks.clockConsistent, true)
+    assert.equal(result.snapshot.state, 'ready')
   })
 
   it('fails safe on the first read after the clock moves back', () => {

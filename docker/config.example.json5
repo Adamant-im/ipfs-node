@@ -12,10 +12,13 @@
   // a multiaddr ending in /p2p/<peer-id>. Leave empty for a single node.
   nodes: [],
 
-  // Resolved from the home directory of the process user. The image pins
-  // HOME=/data, so this is /data/.adm-ipfs inside the container and lives on
-  // the `ipfs-node-data` volume.
+  // Legacy fallback when dataDir is omitted. The image pins HOME=/data, so old
+  // configurations without dataDir keep using /data/.adm-ipfs.
   storeFolder: '.adm-ipfs',
+  // New container deployments keep every persistent file directly on the
+  // mounted /data volume. The process refuses a likely switch from populated
+  // legacy state to an empty target; migrate the complete directory first.
+  dataDir: '/data',
 
   logLevel: 'info',
   // Production logs are newline-delimited JSON. Enable this only for a local

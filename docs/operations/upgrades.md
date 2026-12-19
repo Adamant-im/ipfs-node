@@ -50,14 +50,11 @@ npm run build
 sudo systemctl start ipfs-node
 ```
 
-`npm ci` must run install scripts: the WebRTC transport package pulls a native module whose
-prebuilt binary is downloaded during installation. npm 12 blocks that download unless the package
-is listed in `package.json` `allowScripts`; this repository already lists `node-datachannel`.
-`.npmrc` sets `strict-allow-scripts=true`, so a lockfile bump that introduces a new install script
-fails the install instead of starting a process that cannot load Helia. A tree installed with
-`--ignore-scripts`, or without deleting `node_modules` after a major dependency change, can fail
-the same way. Confirm `node_modules/node-datachannel/build/Release/node_datachannel.node` exists
-before starting.
+`npm ci` must retain optional dependencies: the WebRTC transport package loads its native
+`node-datachannel` prebuilt from a matching `@node-datachannel/<platform>` package. `.npmrc` sets
+`strict-allow-scripts=true`, so a lockfile bump that introduces a new dependency install script
+fails closed. Do not copy `node_modules` across platforms or leave it in place after a major
+dependency change. Before starting, confirm `node -e "import('node-datachannel')"` exits cleanly.
 
 Review the configuration file against [Configuration](/guide/configuration) before starting.
 Unknown keys are ignored, so a removed option does not fail the start — it simply stops doing

@@ -13,7 +13,11 @@
       multiAddr: '/ip4/109.123.240.102/tcp/4001/p2p/12D3KooWHTvrWSTCXZFR2vS8Cbw17b5peK2aSBr8CmkyA96CDqiU'
     }
   ],
+  // Legacy fallback when dataDir is omitted: resolved as $HOME/.adm-ipfs.
   storeFolder: '.adm-ipfs',
+  // Optional absolute override for every blockstore, datastore, identity, and
+  // operational-state file. Keep this absent to retain an existing location.
+  // dataDir: '/srv/ipfs-node/data',
   logLevel: 'debug',
   // Production logs are structured JSON. Enable this only for local terminals.
   prettyLogs: false,

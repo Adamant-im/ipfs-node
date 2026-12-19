@@ -5,6 +5,7 @@ import { getStorageMetrics } from '../storage/metrics.js'
 import { getNodesList } from '../utils/utils.js'
 import { logger } from '../utils/logger.js'
 import { getRepairHealthEvidence } from '../replication.cron.js'
+import { collectHealthEvidence } from './evidence.js'
 import { membershipVersion } from './membership.js'
 import { loadHealthCheckpoint, saveHealthCheckpoint } from './persistence.js'
 import { HEALTH_PROTOCOL, registerHealthProtocol, requestHealthAttestation } from './protocol.js'
@@ -80,10 +81,12 @@ export function runHealthCheckpoint(): Promise<HealthSnapshot> {
   }
 
   const run = (async () => {
-    const now = Date.now()
-    const repair = getRepairHealthEvidence()
-    const attestedPeers = await countAttestations(now)
-    const storage = getStorageMetrics()
+    const { now, repair, storage, attestedPeers } = await collectHealthEvidence(
+      Date.now(),
+      getRepairHealthEvidence,
+      getStorageMetrics,
+      countAttestations
+    )
     const evaluated = evaluateHealth(config.health, {
       now,
       heliaReady: helia.libp2p.status === 'started',

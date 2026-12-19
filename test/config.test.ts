@@ -78,6 +78,26 @@ describe('validateConfig', () => {
     assert.doesNotThrow(() => validateConfig({ ...validRaw(), someFutureOption: 42 }))
   })
 
+  it('accepts and normalizes an explicit absolute data directory', () => {
+    const raw = validRaw()
+    raw.dataDir = join('/tmp', 'ipfs-node', '..', 'ipfs-node-data')
+
+    assert.equal(validateConfig(raw).dataDir, join('/tmp', 'ipfs-node-data'))
+  })
+
+  it('rejects empty, relative, root, and malformed data directories', () => {
+    for (const dataDir of ['', 'relative/path', '/', '/tmp/ipfs-node\u0000data']) {
+      assert.throws(
+        () => validateConfig({ ...validRaw(), dataDir }),
+        (err: unknown) => {
+          assert.ok(err instanceof ConfigError)
+          assert.match(err.message, /dataDir/)
+          return true
+        }
+      )
+    }
+  })
+
   it('rejects two configured addresses for the same peer identity', () => {
     const raw = validRaw()
     raw.nodes = [
@@ -236,6 +256,7 @@ describe('the config loaded at startup', () => {
     assert.equal(config.logLevel, 'silent')
     assert.deepEqual(config.peerDiscovery.bootstrap, [])
     assert.equal(config.enableDebugApi, false)
+    assert.equal(config.dataDir, undefined)
   })
 })
 

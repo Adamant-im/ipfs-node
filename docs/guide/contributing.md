@@ -20,12 +20,14 @@ cp config.default.json5 config.json5
 npm run dev
 ```
 
-`npm run dev` runs the service under nodemon. `npm ci` must run install scripts: Helia pulls
-`@libp2p/webrtc`, whose `node-datachannel` native module downloads a prebuilt binary during
-installation. npm 12 blocks that download unless the package is in `package.json` `allowScripts`;
-this repository already lists `node-datachannel`, `esbuild`, and `fsevents`. `.npmrc` sets
-`strict-allow-scripts=true`, so a new unreviewed install script fails the install instead of
-silently skipping. A tree installed with `--ignore-scripts` fails at startup.
+The supported package manager is npm 12.0.2, recorded in `package.json`. If `npm --version` is
+older, run `npm install --global npm@12.0.2` before the clean install.
+
+`npm run dev` runs the service under nodemon. `npm ci` must retain optional dependencies:
+`node-datachannel`, pulled through `@libp2p/webrtc`, carries its native binary in a matching
+`@node-datachannel/<platform>` package. `package.json` approves the remaining reviewed dependency
+scripts, `esbuild` and `fsevents`. `.npmrc` sets `strict-allow-scripts=true`, so a new unreviewed
+install script fails the install instead of running silently.
 
 When a lockfile change introduces a package with an install script, run `npm install-scripts ls`,
 review the name, and approve only what this project needs:
@@ -35,7 +37,8 @@ npm install-scripts approve --no-allow-scripts-pin <pkg>
 ```
 
 Do not use `approve --all` without reading each name. The documentation-site and security-audit CI
-jobs are the only installs that use `--ignore-scripts`.
+jobs are the only installs that use `--ignore-scripts`; runtime and test installs use the normal
+command.
 
 Replace the peer list in `config.json5` before starting. The shipped template points at the ADAMANT
 production mesh.

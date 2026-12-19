@@ -291,8 +291,13 @@ export interface RepairLastCycleEvidence {
   successful: boolean
 }
 
-/** Last successful complete repair cycle used by the health checkpoint. */
-export function getRepairHealthEvidence(): {
+/**
+ * Last successful complete repair cycle used by the health checkpoint.
+ *
+ * @param now Attempt timestamp; a disabled repair policy uses it as the
+ *            synthetic completion time so every observation predates evaluation
+ */
+export function getRepairHealthEvidence(now: number = Date.now()): {
   required: boolean
   schedule: string
   completedAt: number | null
@@ -317,7 +322,7 @@ export function getRepairHealthEvidence(): {
   return {
     required,
     schedule: config.replication.repairSchedule,
-    completedAt: evidence?.lastCompletedAt ?? (required ? null : Date.now()),
+    completedAt: evidence?.lastCompletedAt ?? (required ? null : now),
     healthy: !required || evidence?.lastCompletedSuccessfully === true,
     backlog: required ? Math.max(evidence?.lastCompletedBacklog ?? 0, activeBacklog) : 0,
     consecutiveUnsuccessfulCycles: required ? (evidence?.consecutiveUnsuccessfulCycles ?? 0) : 0,

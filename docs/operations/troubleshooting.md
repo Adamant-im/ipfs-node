@@ -158,24 +158,23 @@ That is replication lag or a peer that does not hold the CID yet, not a failed u
 (`repairFresh`, `replication.backlog`). Raising `findFileTimeout` waits longer for the same lookup;
 it does not place a missing copy.
 
-## The process exits with `Cannot find module node_datachannel.node`
+## The process cannot load `node_datachannel.node`
 
 Helia depends on `@libp2p/webrtc`, which loads the `node-datachannel` native binary at import time.
-The binary is downloaded during `npm ci`, not during `npm run build`. npm 12 skips that download
-unless `package.json` `allowScripts` names the package; this repository already lists it.
+The binary is carried by the matching `@node-datachannel/<platform>` optional package from npm, not
+downloaded by an install script.
 
 Typical causes:
 
-- `npm ci --ignore-scripts` was used on a tree that has to start
-- `node_modules` was copied from a host that never ran the install script
-- the installer reached the npm registry but not GitHub releases, where the prebuild lives
-- a lockfile change introduced a new install script and `strict-allow-scripts` was not yet in
-  `.npmrc`, so npm 12 skipped `node-datachannel` silently
+- optional dependencies were omitted from `npm ci`
+- `node_modules` was copied between operating systems or CPU architectures
+- the locked version does not publish a prebuild for the target platform
+- the installation stopped before the optional platform package was installed
 
-Delete `node_modules`, run a normal `npm ci` that can reach GitHub releases, and confirm
-`node_modules/node-datachannel/build/Release/node_datachannel.node` exists before starting. If
-`npm ci` lists skipped install scripts, run `npm install-scripts ls` and approve only what this
-project needs, as described in [Contributing](/guide/contributing).
+Delete `node_modules` and run a normal `npm ci` on the target host. Confirm the dependency loads with
+`node -e "import('node-datachannel')"` before starting. If `npm ci` reports an unreviewed install
+script, run `npm install-scripts ls` and approve only what this project needs, as described in
+[Contributing](/guide/contributing).
 
 ## Replication never places copies
 
@@ -234,9 +233,9 @@ The node started against an empty store directory. It generated a new libp2p pri
 other operator's `nodes` entry for it no longer matches, so replication and health attestations do
 not reach it.
 
-Check the resolved path: it is `$HOME/<storeFolder>` for the process user, so a changed `HOME`, a
-changed service user, or a missing volume all produce this. Stop the node, restore or re-mount the
-original directory, and start again. See
+Check the resolved path: it is `dataDir` when configured, otherwise `$HOME/<storeFolder>` for the
+process user. A changed `HOME`, changed service user, changed `dataDir`, or missing volume can
+produce this. Stop the node, restore or re-mount the original directory, and start again. See
 [Persistent state and backups](/operations/persistence).
 
 ## Container-specific problems
@@ -250,8 +249,8 @@ A host bind mount whose directory is not owned by uid 1000. `chown -R 1000:1000`
 start. A named volume is initialized from the image and needs no such step.
 
 **A new peer identity after recreating the container.**
-The `/data` volume was not reused. `HOME` is `/data` in the image, so the store is
-`/data/<storeFolder>`; without that volume every start is a first start.
+The `/data` volume was not reused. The Docker example sets `dataDir: '/data'`; older configurations
+without `dataDir` use `/data/<storeFolder>`. Without the same volume every start is a first start.
 
 **The container is marked unhealthy while starting.**
 The bundled check treats only `ready` as healthy, and the start period covers startup

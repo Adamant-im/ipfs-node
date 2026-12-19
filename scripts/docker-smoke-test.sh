@@ -81,6 +81,7 @@ write_config() {
 {
   nodes: [],
   storeFolder: '.adm-ipfs',
+  dataDir: '/data',
   logLevel: 'info',
   prettyLogs: false,
   peerDiscovery: { bootstrap: [], listen: ['/ip4/0.0.0.0/tcp/4001'] },

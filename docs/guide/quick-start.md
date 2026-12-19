@@ -46,12 +46,10 @@ npm run build
 node dist/index.js
 ```
 
-`npm ci` must run install scripts. Helia depends on `@libp2p/webrtc`, whose
-`node-datachannel` native module downloads a prebuilt binary during installation. npm 12 blocks
-that download unless the package is listed in `package.json` `allowScripts`; this repository
-already lists it. Installing with `--ignore-scripts` produces a dependency tree that fails at
-startup; that flag is suitable only for auditing dependencies and for building the documentation
-site.
+`npm ci` installs the platform-specific optional package that carries `node-datachannel`, the
+native module reached through Helia's `@libp2p/webrtc` dependency. Keep optional dependencies
+enabled and run the install on the target operating system and CPU architecture. Reviewed build
+and development scripts remain enabled; `.npmrc` fails a newly introduced unreviewed script.
 
 The build compiles TypeScript into `dist/`. Rerun `npm run build` after every code change; the
 running process does not pick up source edits on its own.
@@ -111,8 +109,8 @@ Notes on the keys above:
   content-routing metadata. That is not by itself privacy, anonymity, trustlessness, or censorship
   resistance
 - `storeFolder` is resolved against the home directory of the process user, so this node keeps its
-  blockstore and datastore in `$HOME/.adm-ipfs`. An absolute data directory is not implemented yet;
-  it is tracked as [issue #30](https://github.com/Adamant-im/ipfs-node/issues/30)
+  blockstore and datastore in `$HOME/.adm-ipfs`. To use an explicit location, add an absolute
+  `dataDir`; omit it on an existing deployment unless the complete store has already been migrated
 - `peerDiscovery.listen` must contain at least one multiaddr even for a standalone node
 - `cors.allowedOrigins` must be non-empty and accepts exact HTTP(S) origins, any-depth subdomain
   wildcards such as `https://*.example.org`, and an exact desktop origin such as `app://.`. A bare
@@ -191,7 +189,7 @@ A check that looks at the status code alone will call a `degraded` node healthy.
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "uptimeMs": 123456,
   "state": "ready",
   "height": 1720614960000,

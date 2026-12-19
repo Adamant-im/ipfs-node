@@ -30,6 +30,8 @@ each other.
   shrink as a file ages
 - Cross-node replication and a resumable repair cycle over a libp2p protocol authenticated by the
   handshake
+- One persistent data directory, with an optional absolute `dataDir` override and a
+  backward-compatible `$HOME/<storeFolder>` fallback
 - Network-aware health checkpoints with a monotonic height and an explicit membership epoch
 - Per-endpoint rate limits and admission control on concurrent uploads and downloads
 - Structured newline-delimited JSON logs with content identifiers, peer ids, and credentials scrubbed
@@ -83,8 +85,6 @@ Read this before choosing an architecture around the node.
   ([#28](https://github.com/Adamant-im/ipfs-node/issues/28))
 - **No traffic accounting.** Rate and concurrency limits exist; per-client byte accounting and
   monthly volume limits do not ([#29](https://github.com/Adamant-im/ipfs-node/issues/29))
-- **No absolute data directory.** The store is always `$HOME/<storeFolder>`
-  ([#30](https://github.com/Adamant-im/ipfs-node/issues/30))
 - **Public-network interoperability is research**, not a feature
   ([#31](https://github.com/Adamant-im/ipfs-node/issues/31))
 
@@ -96,6 +96,7 @@ replication settings, and deployer choices.
 ## Requirements
 
 - Node.js 24. The repository ships an `.nvmrc`, so `nvm use` selects it
+- npm 12.0.2, recorded in the `packageManager` field for strict install-script enforcement
 - A TLS-terminating reverse proxy for every public deployment
 - A unique administrative API key for operator endpoints
 
@@ -110,11 +111,11 @@ npm run build
 node dist/index.js
 ```
 
-`npm ci` must run install scripts. Helia depends on `@libp2p/webrtc`, whose `node-datachannel`
-native module downloads a prebuilt binary from GitHub releases. npm 12 blocks that download unless
-the package is listed in `package.json` `allowScripts`; this repository already lists it.
-Installing with `--ignore-scripts`, or on a host that cannot reach GitHub releases, produces a tree
-that fails at startup. See [Dependency notes](#dependency-notes).
+`npm ci` installs the platform-specific optional package that carries the `node-datachannel`
+prebuilt used by Helia's `@libp2p/webrtc` dependency. Do not omit optional dependencies or copy
+`node_modules` between operating systems or CPU architectures. Install scripts are also enabled so
+the reviewed build and development tooling is complete; `.npmrc` and `package.json` `allowScripts`
+fail the install if a new dependency script is unreviewed. See [Dependency notes](#dependency-notes).
 
 Copy `config.default.json5` to `config.json5` before starting. **Its peer list points at the ADAMANT
 production mesh**, so a deployment that is not joining ADAMANT must replace `nodes`,
@@ -149,10 +150,12 @@ Take `<version>` from the [releases page](https://github.com/Adamant-im/ipfs-nod
 release publishes an immutable version tag, a stable release also moves `latest`, and a prerelease
 publishes its version tag only.
 
-The image ships no configuration; mount one at `/app/config.json5`. `HOME` is `/data`, so a single
-`/data` volume holds the blockstore, datastore, peer identity, pin set, lifecycle registry, repair
-cursor, and health checkpoint. `docker/config.example.json5` is a standalone starting point and
-`docker/docker-compose.yml` is a minimal evaluation stack.
+The image ships no configuration; mount one at `/app/config.json5`. The supplied Docker
+configuration sets `dataDir: '/data'`, so a single `/data` volume holds the blockstore, datastore,
+peer identity, pin set, lifecycle registry, repair cursor, and health checkpoint. Configurations
+without `dataDir` keep the legacy `$HOME/<storeFolder>` path, with `HOME=/data` in the image.
+`docker/config.example.json5` is a standalone starting point and `docker/docker-compose.yml` is a
+minimal evaluation stack.
 
 Full guide: <https://ipfs-node.docs.adamant.im/guide/docker>
 
@@ -271,20 +274,20 @@ Use `npm run security:audit:raw` to inspect the unfiltered npm result.
 `helia` depends on `@helia/libp2p`, which depends on `@libp2p/webrtc` even though WebRTC is never
 configured here. That pulls two things into the tree:
 
-- `node-datachannel`, a native module whose prebuilt binary is downloaded from GitHub releases
-  during `npm install`. npm 12 runs that script only because `allowScripts` names the package.
-  `.npmrc` sets `strict-allow-scripts=true`, so a new unreviewed install script fails `npm ci`
-  instead of silently skipping. An installer that reaches the npm registry but not GitHub
-  releases, or one run with `--ignore-scripts`, produces a tree that fails at startup, so
-  `--ignore-scripts` is suitable only for auditing and for building the documentation site, not
-  for running or testing
+- `node-datachannel`, whose N-API binary is carried by a matching
+  `@node-datachannel/<platform>` optional package installed from npm. The package has no install
+  script in the locked version, so omitting optional dependencies or copying a dependency tree
+  across platforms produces the startup failure, not GitHub release access. `.npmrc` still sets
+  `strict-allow-scripts=true`; `package.json` approves only the reviewed `esbuild` and `fsevents`
+  scripts
 - `react-native-webrtc`, and through it `react-native` and its Metro bundler, in the development
   tree only
 
 `npm run security:audit` scopes the audit with `--omit=dev --omit=peer` and reports no findings.
-Running a bare `npm audit --omit=dev` additionally surfaces advisories against Metro and its
-`image-size` dependency; Metro is a React Native build tool that this service never loads. Re-check
-these when Helia is upgraded.
+The lockfile also pins security overrides for the development-only Vite and minimatch trees, so a
+full `npm audit` reports zero findings. Review both overrides before upgrading VitePress or nodemon:
+Vite 6 is still supported by the locked Vue plugin, and minimatch 11 retains the CommonJS matcher API
+used by nodemon.
 
 ## API
 

@@ -23,22 +23,29 @@ other, and restoring a subset of them produces a node that misreports its own st
 
 ## Where it lives
 
-The store path is `$HOME/<storeFolder>`, where `storeFolder` comes from the configuration file and
-the home directory is that of the process user. With the shipped `storeFolder: '.adm-ipfs'` a node
-running as `ipfs-node` with `HOME=/var/lib/ipfs-node` keeps its data in
-`/var/lib/ipfs-node/.adm-ipfs`, holding `blockstore/` and `datastore/`. Both are created at startup
-if they are missing.
+The effective data directory is `dataDir` when that absolute option is present. When it is absent,
+the backward-compatible path is `$HOME/<storeFolder>`, where `storeFolder` comes from the
+configuration file and the home directory is that of the process user. Both layouts hold
+`blockstore/` and `datastore/`, which are created at startup if they are missing.
 
-Because the path is derived from `HOME`, a service manager that changes the environment changes
-where the data goes. Pin `HOME` explicitly in the unit or the container rather than relying on a
-default; see [Installation](/guide/installation) and [Docker](/guide/docker).
+With the shipped `storeFolder: '.adm-ipfs'`, a node running as `ipfs-node` with
+`HOME=/var/lib/ipfs-node` keeps its data in `/var/lib/ipfs-node/.adm-ipfs` when `dataDir` is
+omitted. A service manager that changes `HOME` therefore changes the fallback location. Pin `HOME`
+explicitly when the fallback is in use; see [Installation](/guide/installation) and
+[Docker](/guide/docker).
 
-An optional absolute `dataDir` that would decouple the store from `HOME` is open work in [issue #30](https://github.com/Adamant-im/ipfs-node/issues/30)
-and is not implemented.
+An explicit `dataDir` must be absolute and must not resolve to the filesystem root. Startup creates
+the directory when absent, rejects existing non-directory paths, and verifies that the process can
+open and write it before Helia starts.
+
+If a populated legacy directory is still present, startup refuses an explicit `dataDir` that does
+not yet contain an initialized blockstore/datastore pair. This catches the common accidental
+identity reset, but operators must still confirm the path rather than rely on that guard alone.
 
 ## Backing up
 
-Back up the whole store directory as one unit.
+Back up the whole effective data directory as one unit. The command below shows the legacy
+fallback; substitute the configured `dataDir` when one is used.
 
 ```bash
 sudo systemctl stop ipfs-node
@@ -60,6 +67,8 @@ Points worth planning for:
   separately and with the same care
 
 ## Restoring
+
+The following restores the same legacy example. Keep the process stopped while replacing the store.
 
 ```bash
 sudo systemctl stop ipfs-node
@@ -84,22 +93,48 @@ re-fetched from a peer that still holds them.
 
 ## Moving a node to another host or volume
 
-1. Stop the node.
-2. Copy the whole store directory, preserving ownership and permissions
-   (`rsync -aHAX`, or `tar` as above).
-3. Make sure the process user on the target resolves to the same `HOME`, and that
-   `storeFolder` is unchanged. The resolved path must be the same, or the node will not find the
-   data.
-4. Fix ownership on the target so the process user owns every file.
-5. Start the node and confirm the `peerId` is unchanged and a known CID still downloads.
-6. Only then decommission the source.
+Use this procedure when changing `HOME`, moving to another host, or enabling an absolute `dataDir`.
+Run only one node against one copy of the store.
 
-Starting against an empty directory is the failure mode to guard against: the node comes up
-cleanly, generates a new peer identity, and reports every existing CID as unretrievable — a `408`,
-not a `404`. Nothing warns about it, because a first start looks exactly the same.
+1. Stop the node and confirm that no process is still writing the source.
+2. Create the target directory and give the destination process user ownership.
+3. Copy the whole effective directory into the target, preserving permissions and links. Copy the
+   directory contents, not a new wrapper directory, so `blockstore/` and `datastore/` are direct
+   children of the target.
+4. Compare the source and target before starting. Both must contain the blockstore and datastore,
+   and the datastore must retain the peer key and all operational state.
+5. Add an absolute `dataDir: '/path/to/target'` to the configuration, or otherwise reproduce the
+   same `$HOME/<storeFolder>` path on the new host.
+6. Start the node. Confirm that the startup log names the target, the peer id matches the source,
+   a known CID downloads byte-for-byte, repair evidence is present, and the health checkpoint does
+   not move backwards.
+7. Keep the source untouched until the target has passed verification and the service has accepted
+   new traffic. Then decommission the source separately.
 
-To roll back, stop the new node, start the old one against its untouched directory, and revert any
-`nodes` entry that was changed. Keep the source intact until the target has been verified.
+Example for a source installation:
+
+```bash
+sudo systemctl stop ipfs-node
+sudo mkdir -p /srv/ipfs-node/data
+sudo rsync -aHAX /var/lib/ipfs-node/.adm-ipfs/ /srv/ipfs-node/data/
+sudo chown -R ipfs-node:ipfs-node /srv/ipfs-node/data
+```
+
+Then set:
+
+```json5
+dataDir: '/srv/ipfs-node/data'
+```
+
+Starting against an empty directory is the failure mode to guard against: the node generates a new
+peer identity and existing CIDs appear unretrievable with `408`, not `404`. The startup guard refuses
+that switch when it can still see populated legacy state, but an absent or unmounted source cannot
+be distinguished from a first installation.
+
+To roll back, stop the target before accepting more writes, remove the `dataDir` change or point it
+back to the unchanged source, and start only the source copy. Revert peer-list changes if any were
+made. If the target has already accepted new uploads, copy verified target state back as a complete
+unit before starting the source; do not merge the two directories.
 
 ## Losing the datastore
 
@@ -115,13 +150,16 @@ health attestations will not reach it until they are updated.
 
 ## Containers
 
-The image pins `HOME=/data` and declares `/data` as a volume, so one volume holds the whole store —
-`/data/.adm-ipfs` with the default `storeFolder`.
+The image pins `HOME=/data` and declares `/data` as a volume. The supplied Docker configuration uses
+`dataDir: '/data'`, so the blockstore and datastore are direct children of the volume. Configurations
+without `dataDir` retain `/data/.adm-ipfs`.
 
 - A named volume is initialized from the image, where `/data` is owned by uid 1000, so ownership is
   correct with no extra step
 - A host bind mount is not. Create the directory and `chown -R 1000:1000` it before the first start,
   or the process cannot write its stores
+- Moving an existing volume from `/data/.adm-ipfs` to direct `/data` children requires the complete
+  migration procedure above; changing only the configuration is refused
 - Replacing the container while keeping the volume preserves identity, pins, and content. This is
   verified by `scripts/docker-smoke-test.sh`
 - Back up a named volume by running a throwaway container that mounts it read-only and writes an

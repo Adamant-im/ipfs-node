@@ -57,10 +57,9 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
-      # The site build touches no runtime dependency, so the node-datachannel
-      # prebuild download that `npm ci` normally performs is skipped here.
-      # `--ignore-scripts` overrides allowScripts; every other workflow
-      # installs with scripts enabled.
+      # The site build does not execute runtime or development dependencies.
+      # `--ignore-scripts` is limited to this audit-safe install; every other
+      # workflow installs with reviewed scripts and optional packages enabled.
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
