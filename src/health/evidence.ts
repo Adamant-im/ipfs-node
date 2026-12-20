@@ -1,7 +1,25 @@
-export interface HealthEvidence<Repair, Storage> {
+import type { HealthRepairLastCycle } from './state.js'
+
+export interface CheckpointRepairEvidence {
+  required: boolean
+  schedule: string
+  completedAt: number | null
+  healthy: boolean
+  backlog: number
+  consecutiveUnsuccessfulCycles: number
+  lastCycle: HealthRepairLastCycle | null
+}
+
+export interface CheckpointStorageEvidence {
+  updatedAt: number | null
+  availableBytes: number
+  reservedBytes: number
+}
+
+export interface HealthEvidence {
   now: number
-  repair: Repair
-  storage: Storage
+  repair: CheckpointRepairEvidence
+  storage: CheckpointStorageEvidence
   attestedPeers: number
 }
 
@@ -18,14 +36,23 @@ export interface HealthEvidence<Repair, Storage> {
  * @param readStorage Synchronous storage metrics reader
  * @param countAttestations Peer attestation operation bounded by the caller
  */
-export async function collectHealthEvidence<Repair, Storage>(
+export async function collectHealthEvidence(
   now: number,
-  readRepair: (timestamp: number) => Repair,
-  readStorage: () => Storage,
+  readRepair: (timestamp: number) => CheckpointRepairEvidence,
+  readStorage: () => CheckpointStorageEvidence,
   countAttestations: (timestamp: number) => Promise<number>
-): Promise<HealthEvidence<Repair, Storage>> {
-  const repair = readRepair(now)
-  const storage = readStorage()
+): Promise<HealthEvidence> {
+  const repairSnapshot = readRepair(now)
+  const storageSnapshot = readStorage()
+  const repair = {
+    ...repairSnapshot,
+    lastCycle: repairSnapshot.lastCycle === null ? null : { ...repairSnapshot.lastCycle }
+  }
+  const storage = {
+    updatedAt: storageSnapshot.updatedAt,
+    availableBytes: storageSnapshot.availableBytes,
+    reservedBytes: storageSnapshot.reservedBytes
+  }
   const attestedPeers = await countAttestations(now)
 
   return { now, repair, storage, attestedPeers }

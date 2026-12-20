@@ -10,13 +10,14 @@
 #
 # It verifies that the image
 #
-#   1. starts from a mounted configuration and does not run as root
-#   2. reaches the documented "ready" state, with "starting" observed first
-#   3. accepts an upload and returns the same bytes on download
-#   4. honours a configuration override without a rebuild
-#   5. keeps content and the libp2p peer identity across container replacement
-#   6. shuts down gracefully on SIGTERM
-#   7. carries no configuration secret in its layers, history, or metadata
+#   1. starts from a mounted explicit data directory and does not run as root
+#   2. preserves the legacy $HOME/storeFolder container layout in a separate volume
+#   3. reaches the documented "ready" state, with "starting" observed first
+#   4. accepts an upload and returns the same bytes on download
+#   5. honours a configuration override without a rebuild
+#   6. keeps content and the libp2p peer identity across container replacement
+#   7. shuts down gracefully on SIGTERM
+#   8. carries no configuration secret in its layers, history, or metadata
 #
 # Requires: docker, curl, node. Everything it creates is removed on exit.
 
@@ -28,6 +29,8 @@ PLATFORM="${2:-}"
 SUFFIX="$$"
 CONTAINER="ipfs-node-smoke-${SUFFIX}"
 VOLUME="ipfs-node-smoke-${SUFFIX}"
+LEGACY_CONTAINER="ipfs-node-smoke-legacy-${SUFFIX}"
+LEGACY_VOLUME="ipfs-node-smoke-legacy-${SUFFIX}"
 WORKDIR="$(mktemp -d)"
 PORT=""
 # A unique 64-character secret. It must appear in no image layer or metadata.
@@ -47,6 +50,10 @@ fail() {
     printf '\n--- container logs ---\n' >&2
     docker logs --tail 120 "$CONTAINER" >&2 || true
   fi
+  if docker container inspect "$LEGACY_CONTAINER" >/dev/null 2>&1; then
+    printf '\n--- legacy container logs ---\n' >&2
+    docker logs --tail 120 "$LEGACY_CONTAINER" >&2 || true
+  fi
   exit 1
 }
 
@@ -57,6 +64,8 @@ cleanup() {
   status=$?
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   docker volume rm -f "$VOLUME" >/dev/null 2>&1 || true
+  docker rm -f "$LEGACY_CONTAINER" >/dev/null 2>&1 || true
+  docker volume rm -f "$LEGACY_VOLUME" >/dev/null 2>&1 || true
   rm -rf "$WORKDIR"
   exit "$status"
 }
@@ -75,13 +84,18 @@ server.listen(0, "127.0.0.1", () => {
 
 # Write a self-contained single-node configuration.
 #
-# $1 target file, $2 maxFileCount (used to prove a configuration override)
+# $1 target file, $2 maxFileCount, $3 explicit or legacy layout
 write_config() {
+  data_dir_setting="  dataDir: '/data',"
+  if [ "${3:-explicit}" = "legacy" ]; then
+    data_dir_setting=""
+  fi
+
   cat >"$1" <<EOF
 {
   nodes: [],
   storeFolder: '.adm-ipfs',
-  dataDir: '/data',
+${data_dir_setting}
   logLevel: 'info',
   prettyLogs: false,
   peerDiscovery: { bootstrap: [], listen: ['/ip4/0.0.0.0/tcp/4001'] },
@@ -192,7 +206,7 @@ wait_for_state() {
   fail "health state stayed \"${state:-unreachable}\" instead of reaching ${wanted}"
 }
 
-step "1/9 start from a mounted configuration"
+step "1/10 start from a mounted explicit data directory"
 write_config "$WORKDIR/config.json5" 10
 docker volume create "$VOLUME" >/dev/null
 start_container "$WORKDIR/config.json5"
@@ -203,20 +217,40 @@ RUNTIME_UID="$(docker exec "$CONTAINER" id -u)"
 RUNTIME_USER="$(docker exec "$CONTAINER" id -un)"
 [ "$RUNTIME_UID" != "0" ] || fail "the container runs as root"
 printf 'running as %s (uid %s)\n' "$RUNTIME_USER" "$RUNTIME_UID"
+docker exec "$CONTAINER" sh -c \
+  'test -d /data/blockstore && test -d /data/datastore && test ! -e /data/.adm-ipfs' ||
+  fail "the explicit container did not use /data/blockstore and /data/datastore"
 
-step "2/9 the health endpoint reports a documented state"
+step '2/10 the legacy $HOME/storeFolder layout remains available'
+write_config "$WORKDIR/config-legacy.json5" 10 legacy
+docker volume create "$LEGACY_VOLUME" >/dev/null
+docker run -d --name "$LEGACY_CONTAINER" ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} \
+  -v "$LEGACY_VOLUME:/data" \
+  -v "$WORKDIR/config-legacy.json5:/app/config.json5:ro" \
+  "$IMAGE" >/dev/null
+sleep 3
+docker container inspect --format '{{.State.Running}}' "$LEGACY_CONTAINER" 2>/dev/null | grep -q true ||
+  fail "the legacy-layout container exited immediately after start"
+docker exec "$LEGACY_CONTAINER" sh -c \
+  'test -d /data/.adm-ipfs/blockstore && test -d /data/.adm-ipfs/datastore &&
+   test ! -e /data/blockstore && test ! -e /data/datastore' ||
+  fail "the legacy container did not use /data/.adm-ipfs"
+docker stop --timeout 25 "$LEGACY_CONTAINER" >/dev/null
+docker rm "$LEGACY_CONTAINER" >/dev/null
+
+step "3/10 the health endpoint reports a documented state"
 wait_for_state "starting degraded stale ready" 120
 
-step "3/9 the node reaches the documented ready state"
+step "4/10 the node reaches the documented ready state"
 wait_for_state "ready" 240
 HEIGHT="$(health_field height)"
 [ -n "$HEIGHT" ] && [ "$HEIGHT" != "0" ] || fail "a ready node reported no checkpoint height"
 printf 'checkpoint height=%s\n' "$HEIGHT"
 
-step "4/9 the container health check agrees"
+step "5/10 the container health check agrees"
 docker exec "$CONTAINER" node /app/docker/healthcheck.mjs || fail "the image health check reported unhealthy"
 
-step "5/9 upload and download a file through the documented API"
+step "6/10 upload and download a file through the documented API"
 head -c 262144 /dev/urandom >"$WORKDIR/payload.bin"
 UPLOAD="$(curl --silent --show-error --fail-with-body \
   --form "files=@${WORKDIR}/payload.bin" \
@@ -246,7 +280,7 @@ process.stdin.on("end", () => process.stdout.write(JSON.parse(raw).peerId))')"
 [ -n "$PEER_ID" ] || fail "the administrative route returned no peer id"
 printf 'peerId=%s\n' "$PEER_ID"
 
-step "6/9 SIGTERM shuts the node down gracefully"
+step "7/10 SIGTERM shuts the node down gracefully"
 docker stop --timeout 25 "$CONTAINER" >/dev/null
 EXIT_CODE="$(docker container inspect --format '{{.State.ExitCode}}' "$CONTAINER")"
 [ "$EXIT_CODE" = "0" ] || fail "the container exited with code ${EXIT_CODE} instead of 0"
@@ -263,7 +297,7 @@ for _ in $(seq 1 150); do
 done
 shutdown_logged || fail "no graceful shutdown was logged"
 
-step "7/9 content, peer identity, and state survive container replacement"
+step "8/10 content, peer identity, and state survive container replacement"
 docker rm -f "$CONTAINER" >/dev/null
 write_config "$WORKDIR/config-override.json5" 7
 start_container "$WORKDIR/config-override.json5"
@@ -281,14 +315,14 @@ curl --silent --show-error --fail-with-body --output "$WORKDIR/download2.bin" \
   "http://127.0.0.1:${PORT}/api/file/${CID}" || fail "content did not survive container replacement"
 cmp "$WORKDIR/payload.bin" "$WORKDIR/download2.bin" || fail "restored content differs from the upload"
 
-step "8/9 configuration overrides apply without rebuilding the image"
+step "9/10 configuration overrides apply without rebuilding the image"
 MAX_FILES="$(curl --silent --retry 5 --retry-connrefused --retry-all-errors "http://127.0.0.1:${PORT}/api/storage/policy" | node -e '
 let raw = ""
 process.stdin.on("data", (chunk) => (raw += chunk))
 process.stdin.on("end", () => process.stdout.write(String(JSON.parse(raw).maxFileCount)))')"
 [ "$MAX_FILES" = "7" ] || fail "maxFileCount is ${MAX_FILES}; the mounted override was not applied"
 
-step "9/9 no configuration secret reached the image"
+step "10/10 no configuration secret reached the image"
 INSPECTION="$(docker image inspect "$IMAGE"; docker image history --no-trunc "$IMAGE")"
 if printf '%s' "$INSPECTION" | grep -q "$ADMIN_KEY"; then
   fail "the administrative key appears in the image metadata or history"

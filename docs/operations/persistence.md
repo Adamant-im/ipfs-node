@@ -35,12 +35,17 @@ explicitly when the fallback is in use; see [Installation](/guide/installation) 
 [Docker](/guide/docker).
 
 An explicit `dataDir` must be absolute and must not resolve to the filesystem root. Startup creates
-the directory when absent, rejects existing non-directory paths, and verifies that the process can
-open and write it before Helia starts.
+new data, blockstore, and datastore directories with mode `0700`, rejects existing non-directory
+paths, refuses store links that escape the selected directory or return to the legacy store, and
+verifies that the process can open and write them before Helia starts. It does not silently chmod an
+existing operator-managed directory or mount.
 
 If a populated legacy directory is still present, startup refuses an explicit `dataDir` that does
-not yet contain an initialized blockstore/datastore pair. This catches the common accidental
-identity reset, but operators must still confirm the path rather than rely on that guard alone.
+not retain all legacy blockstore entries. When the legacy store has a peer key, the target must have
+the same key; when a valid checkpoint exists for the current membership, the target must contain an
+equal or newer checkpoint for that membership. This catches common partial-copy and identity-reset
+failures, but it is not a byte-for-byte backup verifier. Operators must still confirm the path,
+content, and permissions before starting.
 
 ## Backing up
 
@@ -97,10 +102,11 @@ Use this procedure when changing `HOME`, moving to another host, or enabling an 
 Run only one node against one copy of the store.
 
 1. Stop the node and confirm that no process is still writing the source.
-2. Create the target directory and give the destination process user ownership.
-3. Copy the whole effective directory into the target, preserving permissions and links. Copy the
-   directory contents, not a new wrapper directory, so `blockstore/` and `datastore/` are direct
-   children of the target.
+2. Create the target directory with mode `0700` and give the destination process user ownership.
+3. Confirm that `blockstore/`, `datastore/`, and their contents are not links into the source or
+   another directory. Copy the whole effective directory, preserving ownership and access modes.
+   Copy the directory contents, not a new wrapper directory, so `blockstore/` and `datastore/` are
+   direct children of the target.
 4. Compare the source and target before starting. Both must contain the blockstore and datastore,
    and the datastore must retain the peer key and all operational state.
 5. Add an absolute `dataDir: '/path/to/target'` to the configuration, or otherwise reproduce the
@@ -115,7 +121,9 @@ Example for a source installation:
 
 ```bash
 sudo systemctl stop ipfs-node
-sudo mkdir -p /srv/ipfs-node/data
+sudo mkdir -m 700 -p /srv/ipfs-node/data
+sudo find /var/lib/ipfs-node/.adm-ipfs -type l -print
+# Resolve or remove every symlink before continuing.
 sudo rsync -aHAX /var/lib/ipfs-node/.adm-ipfs/ /srv/ipfs-node/data/
 sudo chown -R ipfs-node:ipfs-node /srv/ipfs-node/data
 ```
@@ -131,10 +139,12 @@ peer identity and existing CIDs appear unretrievable with `408`, not `404`. The 
 that switch when it can still see populated legacy state, but an absent or unmounted source cannot
 be distinguished from a first installation.
 
-To roll back, stop the target before accepting more writes, remove the `dataDir` change or point it
-back to the unchanged source, and start only the source copy. Revert peer-list changes if any were
-made. If the target has already accepted new uploads, copy verified target state back as a complete
-unit before starting the source; do not merge the two directories.
+Direct rollback to the old source is safe only before the target has accepted any state-changing
+work. Stop the target, remove the `dataDir` change, and start only the unchanged source. Revert
+peer-list changes if any were made. A target can change state through uploads, confirmations,
+incoming replicas, unpins, repairs, or health checkpoints; after any of those, copy the complete
+verified target state back as one unit before restarting the source. If the target cannot be
+trusted, describe the data loss rather than silently treating the old source as current.
 
 ## Losing the datastore
 
@@ -156,8 +166,8 @@ without `dataDir` retain `/data/.adm-ipfs`.
 
 - A named volume is initialized from the image, where `/data` is owned by uid 1000, so ownership is
   correct with no extra step
-- A host bind mount is not. Create the directory and `chown -R 1000:1000` it before the first start,
-  or the process cannot write its stores
+- A host bind mount is not. Create the directory with mode `0700`, and
+  `chown -R 1000:1000` it before the first start, or the process cannot keep private, writable stores
 - Moving an existing volume from `/data/.adm-ipfs` to direct `/data` children requires the complete
   migration procedure above; changing only the configuration is refused
 - Replacing the container while keeping the volume preserves identity, pins, and content. This is

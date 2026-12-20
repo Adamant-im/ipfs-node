@@ -95,7 +95,7 @@ replication settings, and deployer choices.
 
 ## Requirements
 
-- Node.js 24. The repository ships an `.nvmrc`, so `nvm use` selects it
+- Node.js 24.15.0 or later on the 24.x line. `.nvmrc` pins 24.19.0
 - npm 12.0.2, recorded in the `packageManager` field for strict install-script enforcement
 - A TLS-terminating reverse proxy for every public deployment
 - A unique administrative API key for operator endpoints
@@ -106,7 +106,8 @@ replication settings, and deployer choices.
 git clone https://github.com/Adamant-im/ipfs-node.git
 cd ipfs-node
 nvm use
-npm ci
+npm install --global npm@12.0.2
+npm ci --ignore-scripts=false
 npm run build
 node dist/index.js
 ```
@@ -285,9 +286,11 @@ configured here. That pulls two things into the tree:
 
 `npm run security:audit` scopes the audit with `--omit=dev --omit=peer` and reports no findings.
 The lockfile also pins security overrides for the development-only Vite and minimatch trees, so a
-full `npm audit` reports zero findings. Review both overrides before upgrading VitePress or nodemon:
-Vite 6 is still supported by the locked Vue plugin, and minimatch 11 retains the CommonJS matcher API
-used by nodemon.
+full `npm audit` reports zero findings. Vite 6.4.6 is outside VitePress 1.6.4's declared Vite 5
+range but remains in the locked Vue plugin's peer range, and `docs:build` is required for the
+override. minimatch 11.0.19 is outside nodemon 3.1.14's declared range, so
+`npm run test:tooling` verifies nodemon's matcher contract. Review both overrides before upgrading
+the toolchain.
 
 ## API
 
@@ -311,6 +314,7 @@ npm run dev
 npm run lint
 npm run format
 npm run typecheck
+npm run test:tooling
 npm test
 ```
 
@@ -344,7 +348,7 @@ reference, or a missing custom-domain file.
 ## Validation
 
 ```bash
-npm ci
+npm ci --ignore-scripts=false
 npm run build
 npm run lint
 npm run format

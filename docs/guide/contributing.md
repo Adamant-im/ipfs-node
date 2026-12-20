@@ -15,13 +15,16 @@ releases are cut from `master`.
 git clone https://github.com/Adamant-im/ipfs-node.git
 cd ipfs-node
 nvm use
-npm ci
+npm install --global npm@12.0.2
+npm ci --ignore-scripts=false
 cp config.default.json5 config.json5
 npm run dev
 ```
 
-The supported package manager is npm 12.0.2, recorded in `package.json`. If `npm --version` is
-older, run `npm install --global npm@12.0.2` before the clean install.
+The supported package manager is npm 12.0.2, recorded in `package.json`, and the supported build
+runtime is Node.js 24.15.0 or later on 24.x. `.nvmrc` pins 24.19.0. The explicit
+`--ignore-scripts=false` selects reviewed lifecycle execution for a runnable install while
+preserving a user-level opt-out when operators run another command.
 
 `npm run dev` runs the service under nodemon. `npm ci` must retain optional dependencies:
 `node-datachannel`, pulled through `@libp2p/webrtc`, carries its native binary in a matching
@@ -37,11 +40,26 @@ npm install-scripts approve --no-allow-scripts-pin <pkg>
 ```
 
 Do not use `approve --all` without reading each name. The documentation-site and security-audit CI
-jobs are the only installs that use `--ignore-scripts`; runtime and test installs use the normal
-command.
+jobs are the only installs that use `--ignore-scripts`; runtime and test installs explicitly select
+the reviewed scripts with `--ignore-scripts=false`.
 
 Replace the peer list in `config.json5` before starting. The shipped template points at the ADAMANT
 production mesh.
+
+## Dependency overrides and deferrals
+
+The dependency policy keeps the following overrides under executable checks:
+
+- Vite is forced to 6.4.6 to leave the audited vulnerable range. VitePress 1.6.4 declares Vite 5,
+  while the locked Vue plugin supports Vite 5 or 6. Every change must pass `npm run docs:build`.
+- minimatch is forced to 11.0.19. nodemon 3.1.14 declares minimatch 10, so
+  `npm run test:tooling` exercises nodemon's expected matcher behavior.
+
+The following major changes remain deferred from this release: Express 5 and `@types/express` 5,
+cron 5, TypeScript 7, and `@types/node` 26. The direct `@chainsafe/libp2p-noise` and
+`@chainsafe/libp2p-yamux` imports are also retained until the replacement-package migration is
+reviewed. Reassess each as an explicit compatibility change rather than through `npm audit fix
+--force`.
 
 ## Repository layout
 
@@ -66,8 +84,10 @@ production mesh.
 | `npm run lint`             | ESLint over the repository                                                |
 | `npm run format`           | Prettier in check mode; `npm run format:fix` writes                       |
 | `npm run typecheck`        | `tsc --noEmit` over `src` and `test`                                      |
+| `npm run test:tooling`     | Verifies nodemon behavior under the minimatch security override           |
 | `npm run build`            | Compiles `src` into `dist`                                                |
 | `npm test`                 | Builds into `dist-test`, then runs the unit and integration suites        |
+| `npm audit`                | Audits production and development dependencies                            |
 | `npm run security:audit`   | Fails on any high or critical production advisory                         |
 | `npm run security:semgrep` | Static analysis over `src/`; needs the `semgrep` CLI installed separately |
 | `npm run docs:build`       | Generates the API reference, builds the site, and validates the artifact  |
@@ -79,9 +99,9 @@ and health state. The integration suites start isolated nodes with temporary sto
 between them over Bitswap, exercise the replication protocol, and verify that a peer identity
 survives a restart.
 
-Continuous integration runs lint, format, build, test build, unit tests, and integration tests on
-every push and pull request against `dev`. Separate workflows build and smoke-test the container
-image and build the documentation site.
+Continuous integration runs lint, format, build, test build, the tooling compatibility check, unit
+tests, and integration tests on every push and pull request against `dev`. Separate workflows build
+and smoke-test the container image and build the documentation site.
 
 To exercise the container locally:
 

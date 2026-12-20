@@ -44,8 +44,9 @@ git -C /opt/ipfs-node fetch --tags
 git -C /opt/ipfs-node checkout <tag>
 cd /opt/ipfs-node
 nvm use
+npm install --global npm@12.0.2
 rm -rf node_modules
-npm ci
+npm ci --ignore-scripts=false
 npm run build
 sudo systemctl start ipfs-node
 ```
@@ -70,8 +71,11 @@ docker run -d --name ipfs-node ... ghcr.io/adamant-im/ipfs-node:<version>
 ```
 
 Keep the same `/data` volume and the same mounted configuration file. The container is replaceable;
-the volume is the node. Pin an immutable version tag rather than tracking `latest`, so a rollback is
-a matter of naming the previous tag.
+the volume is the node. In particular, do not switch an existing container from the legacy
+`/data/.adm-ipfs` layout to the new example's `dataDir: '/data'` by replacing only the config.
+Copy the complete store first; startup verifies blockstore content, the peer key, and the current
+membership checkpoint before allowing the migration. Pin an immutable version tag rather than
+tracking `latest`, so a rollback is a matter of naming the previous tag.
 
 With Compose, change the image reference and run `docker compose up -d`.
 

@@ -43,6 +43,9 @@ jobs:
       - name: Build tests
         run: npm run test:build
 
+      - name: Check tooling compatibility
+        run: npm run test:tooling
+
       - name: Unit tests
         run: npm run test:unit
 

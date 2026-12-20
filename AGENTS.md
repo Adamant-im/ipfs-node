@@ -112,6 +112,11 @@ listed in `package.json` `allowScripts`. `.npmrc` sets `strict-allow-scripts=tru
 fails when a new unreviewed script appears instead of silently skipping it and producing a tree
 that cannot start Helia.
 
+The package manager is npm 12.0.2, which requires Node.js 24.15.0 or later on the 24.x line.
+`.nvmrc` pins 24.19.0. Respect a user's explicit `ignore-scripts=true`; install a runnable tree
+with `npm ci --ignore-scripts=false` only when the operator intentionally requests the reviewed
+root and dependency scripts.
+
 This repository allows only:
 
 - `esbuild` — VitePress documentation tooling

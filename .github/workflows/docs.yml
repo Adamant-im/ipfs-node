@@ -57,6 +57,9 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      - name: Install repository npm version
+        run: npm install --global npm@12.0.2
+
       # The site build does not execute runtime or development dependencies.
       # `--ignore-scripts` is limited to this audit-safe install; every other
       # workflow installs with reviewed scripts and optional packages enabled.

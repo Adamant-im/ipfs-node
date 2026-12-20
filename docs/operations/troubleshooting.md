@@ -171,9 +171,10 @@ Typical causes:
 - the locked version does not publish a prebuild for the target platform
 - the installation stopped before the optional platform package was installed
 
-Delete `node_modules` and run a normal `npm ci` on the target host. Confirm the dependency loads with
-`node -e "import('node-datachannel')"` before starting. If `npm ci` reports an unreviewed install
-script, run `npm install-scripts ls` and approve only what this project needs, as described in
+Delete `node_modules` and run `npm ci --ignore-scripts=false` on the target host after confirming
+that executing the reviewed root and dependency scripts is intended. Confirm the dependency loads
+with `node -e "import('node-datachannel')"` before starting. If `npm ci` reports an unreviewed
+install script, run `npm install-scripts ls` and approve only what this project needs, as described in
 [Contributing](/guide/contributing).
 
 ## Replication never places copies

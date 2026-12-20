@@ -160,16 +160,17 @@ One `/data` volume is therefore the entire durable state of the node. Replacing 
 keeping the volume keeps the identity, the pins, and the content.
 
 Do not change an existing container from the legacy fallback to `dataDir: '/data'` by editing only
-the configuration. If `/data/.adm-ipfs` is populated and `/data` lacks the expected `blockstore/`
-and `datastore/` layout, startup refuses the switch. Follow [Persistence](/operations/persistence)
-to copy the complete store before changing the path.
+the configuration. If `/data/.adm-ipfs` is populated, startup requires the new directories to
+contain the legacy blocks, the same peer key, and a compatible non-regressing health checkpoint.
+Links from the explicit `blockstore/` or `datastore/` paths into the legacy directory are refused.
+Follow [Persistence](/operations/persistence) to copy the complete store before changing the path.
 
 A named volume is initialized from the image, where `/data` is owned by uid 1000, so ownership is
 correct without an extra step. A host bind mount is not: create the directory and give it to uid
 1000 before the first start, or the process cannot write its stores.
 
 ```bash
-sudo mkdir -p /srv/ipfs-node/data
+sudo mkdir -m 700 -p /srv/ipfs-node/data
 sudo chown -R 1000:1000 /srv/ipfs-node/data
 ```
 
@@ -334,7 +335,7 @@ local.
 `scripts/docker-smoke-test.sh` exercises an image the way this page says it should be run:
 configuration mounted at `/app/config.json5`, state on a single `/data` volume, an unprivileged
 user, and readiness taken from the JSON health state. It needs `docker`, `curl`, and `node`, and it
-removes the container, the volume, and its temporary directory on exit.
+removes both test containers, their volumes, and its temporary directory on exit.
 
 ```bash
 ./scripts/docker-smoke-test.sh ipfs-node:local
@@ -347,20 +348,21 @@ checked:
 ./scripts/docker-smoke-test.sh ghcr.io/adamant-im/ipfs-node:<version> linux/arm64
 ```
 
-The nine steps verify that the image:
+The ten steps verify that the image:
 
-1. starts from a mounted configuration and does not run as root
-2. reports a documented health state
-3. reaches `ready` with a non-zero checkpoint height
-4. agrees with its own bundled health check
-5. accepts a multipart upload, returns identical bytes on download, reports the file as `confirmed`,
+1. starts from a mounted configuration, writes under `/data`, and does not run as root
+2. creates the legacy `/data/.adm-ipfs` layout when `dataDir` is omitted, using a separate volume
+3. reports a documented health state
+4. reaches `ready` with a non-zero checkpoint height
+5. agrees with its own bundled health check
+6. accepts a multipart upload, returns identical bytes on download, reports the file as `confirmed`,
    and answers the authenticated `GET /api/node/details` with a peer id
-6. shuts down on `SIGTERM` with exit code `0` and the expected log line
-7. keeps its content and its libp2p peer identity when the container is replaced on the same volume
-8. applies a changed `maxFileCount` from the mounted file without a rebuild, visible in
+7. shuts down on `SIGTERM` with exit code `0` and the expected log line
+8. keeps its content and its libp2p peer identity when the container is replaced on the same volume
+9. applies a changed `maxFileCount` from the mounted file without a rebuild, visible in
    `GET /api/storage/policy`
-9. carries the administrative key in no layer, history entry, or metadata field, and ships no
-   `/app/config.json5` of its own
+10. carries the administrative key in no layer, history entry, or metadata field, and ships no
+    `/app/config.json5` of its own
 
 The same script runs in CI on both architectures for changes to the Dockerfile, the `docker/`
 directory, `src/`, or the dependency lockfile, and again against the published image after a

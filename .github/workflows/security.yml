@@ -63,6 +63,9 @@ jobs:
           node-version-file: .nvmrc
           cache: 'npm'
 
+      - name: Install repository npm version
+        run: npm install --global npm@12.0.2
+
       # Install scripts are skipped on purpose: the audit only needs the
       # dependency tree, not the native WebRTC binary Helia pulls in.
       - name: Install dependencies
@@ -70,6 +73,9 @@ jobs:
 
       - name: Run production dependency policy
         run: npm run security:audit
+
+      - name: Audit the complete dependency tree
+        run: npm audit
 
       - name: Generate full audit report (artifact)
         if: always()

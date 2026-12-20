@@ -96,10 +96,11 @@ Notes on the less obvious entries:
   path stays `$HOME/<storeFolder>`. When `dataDir` is present, it must be an absolute, non-root path
   without surrounding whitespace or control characters, and the complete persistent state lives
   under that path instead.
-- The startup check creates an absent data directory, rejects non-directory paths, and verifies
-  read/write access before Helia starts. It also refuses a likely switch from a populated legacy
-  `$HOME/<storeFolder>` to an empty or uninitialized explicit directory. Copy the complete legacy
-  directory before changing `dataDir`; see [Persistence](/operations/persistence).
+- The startup check creates absent directories with owner-only permissions, rejects non-directory
+  paths and escaping store links, and verifies read/write access before Helia starts. For migration,
+  it refuses a target with missing content, a missing or different peer key, or an older or missing
+  checkpoint for the current membership. Copy the complete legacy directory before changing
+  `dataDir`; see [Persistence](/operations/persistence).
 - `nodes` is more than a peer list. The same multiaddrs form the libp2p connection-manager allow
   list, and durable replication and health attestations are accepted only from those peers. Listing
   the node itself is harmless: its own peer id is filtered out before dialling, which lets every

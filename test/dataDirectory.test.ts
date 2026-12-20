@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { after, before, describe, it } from 'node:test'
@@ -57,6 +57,37 @@ describe('persistent data directory', () => {
     assert.equal((await stat(dataDir)).isDirectory(), true)
   })
 
+  it('creates private data and store directories without changing existing modes', async () => {
+    const dataDir = join(directory, 'private-data')
+    await prepareDataDirectory(dataDir)
+
+    for (const path of [dataDir, join(dataDir, 'blockstore'), join(dataDir, 'datastore')]) {
+      assert.equal((await stat(path)).mode & 0o777, 0o700)
+    }
+
+    await chmod(join(dataDir, 'datastore'), 0o750)
+    await prepareDataDirectory(dataDir)
+    assert.equal((await stat(join(dataDir, 'datastore'))).mode & 0o777, 0o750)
+  })
+
+  it('preserves legacy storeFolder spelling and a read-only parent', async () => {
+    const home = join(directory, 'legacy-home')
+    const dataDir = resolveDataDirectory({ storeFolder: '.adm-ipfs ' }, home)
+    await mkdir(join(dataDir, 'blockstore'), { recursive: true, mode: 0o700 })
+    await mkdir(join(dataDir, 'datastore'), { recursive: true, mode: 0o700 })
+    await writeFile(join(dataDir, 'blockstore', 'block'), 'content')
+    await writeFile(join(dataDir, 'datastore', 'record'), 'state')
+    await chmod(dataDir, 0o500)
+
+    try {
+      await assert.doesNotReject(prepareDataDirectory(dataDir, { explicit: false }))
+    } finally {
+      await chmod(dataDir, 0o700)
+    }
+
+    assert.equal(dataDir, join(home, '.adm-ipfs '))
+  })
+
   it('rejects a non-directory data path', async () => {
     const dataDir = join(directory, 'not-a-directory')
     await writeFile(dataDir, 'file')
@@ -75,10 +106,8 @@ describe('persistent data directory', () => {
     await writeFile(join(legacy, 'datastore', 'peer-key'), 'state')
 
     await assert.rejects(
-      prepareDataDirectory(explicit, legacy),
-      (err: unknown) =>
-        err instanceof DataDirectoryError &&
-        /legacy directory[\s\S]*contains persistent node state/.test(err.message)
+      prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy }),
+      (err: unknown) => err instanceof DataDirectoryError && /no copied datastore/.test(err.message)
     )
   })
 
@@ -91,7 +120,50 @@ describe('persistent data directory', () => {
       await writeFile(join(path, 'datastore', 'peer-key'), 'state')
     }
 
-    await assert.doesNotReject(prepareDataDirectory(explicit, legacy))
+    await assert.doesNotReject(
+      prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy })
+    )
+  })
+
+  it('refuses a copied datastore with an empty target blockstore', async () => {
+    const legacy = join(directory, 'content-legacy')
+    const explicit = join(directory, 'content-explicit')
+    for (const path of [legacy, explicit]) {
+      await mkdir(join(path, 'blockstore'), { recursive: true })
+      await mkdir(join(path, 'datastore'), { recursive: true })
+      await writeFile(join(path, 'datastore', 'peer-key'), 'state')
+    }
+    await writeFile(join(legacy, 'blockstore', 'cid-block'), 'content')
+
+    await assert.rejects(
+      prepareDataDirectory(explicit, {
+        explicit: true,
+        legacyDirectory: legacy
+      }),
+      (err: unknown) =>
+        err instanceof DataDirectoryError && /no copied blockstore content/.test(err.message)
+    )
+  })
+
+  it('refuses a target store that links back into legacy state', async () => {
+    const legacy = join(directory, 'linked-legacy')
+    const explicit = join(directory, 'linked-explicit')
+    await mkdir(join(legacy, 'blockstore'), { recursive: true })
+    await mkdir(join(legacy, 'datastore'), { recursive: true })
+    await mkdir(explicit, { recursive: true })
+    await mkdir(join(explicit, 'blockstore'), { recursive: true })
+    await writeFile(join(legacy, 'datastore', 'peer-key'), 'state')
+    await symlink(join(legacy, 'datastore'), join(explicit, 'datastore'), 'dir')
+
+    await assert.rejects(
+      prepareDataDirectory(explicit, {
+        explicit: true,
+        legacyDirectory: legacy
+      }),
+      (err: unknown) =>
+        err instanceof DataDirectoryError &&
+        /resolves (?:outside selected|into legacy) data directory/.test(err.message)
+    )
   })
 
   it('keeps blockstore and datastore records across store restarts', async () => {

@@ -421,9 +421,10 @@ Two practical notes:
 - Semgrep is not an npm dependency of this repository. The script calls the `semgrep` CLI, which has
   to be installed separately.
 - an install for auditing only may use `--ignore-scripts`, but the resulting tree cannot start the
-  node as a supported deployable tree. Use npm 12.0.2 and a normal `npm ci` for anything that has to
-  run. It keeps optional platform prebuilds and reviewed dependency scripts; `.npmrc`
-  `strict-allow-scripts=true` fails the install if a new unreviewed script appears
+  node as a supported deployable tree. Use npm 12.0.2 and
+  `npm ci --ignore-scripts=false` for anything that has to run. It keeps optional platform
+  prebuilds and explicitly selects the reviewed scripts; `.npmrc` `strict-allow-scripts=true` fails
+  the install if a new unreviewed script appears
 
 ## Reporting a vulnerability
 

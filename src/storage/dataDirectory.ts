@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, mkdir, opendir, realpath, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, parse, resolve } from 'node:path'
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { FsDatastore } from 'datastore-fs'
+import { Key } from 'interface-datastore'
+import { parseCheckpoint } from '../health/persistence.js'
+import type { HealthCheckpoint } from '../health/state.js'
 
 interface DataDirectoryConfig {
   storeFolder: string
@@ -12,12 +16,26 @@ interface DataDirectoryConfig {
 interface PersistentDirectoryState {
   isDirectory: boolean
   hasEntries: boolean
+  canonicalPath?: string
 }
 
 interface PersistentStoreState {
   blockstore: PersistentDirectoryState
   datastore: PersistentDirectoryState
 }
+
+export interface PrepareDataDirectoryOptions {
+  /** Whether `dataDirectory` came from the strict absolute `dataDir` option. */
+  explicit: boolean
+  /** Legacy `$HOME/<storeFolder>` path used to detect incomplete migrations. */
+  legacyDirectory?: string
+  /** Membership digest whose existing checkpoint watermark must be preserved. */
+  membershipVersion?: string
+}
+
+const decoder = new TextDecoder()
+const SELF_KEY = new Key('/pkcs8/self')
+const CHECKPOINT_KEY = new Key('/adm/health/checkpoint')
 
 /** A controlled failure while validating or preparing persistent storage. */
 export class DataDirectoryError extends Error {
@@ -35,8 +53,30 @@ function isMissing(err: unknown): boolean {
   return (err as NodeJS.ErrnoException).code === 'ENOENT'
 }
 
+function isNotFound(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException).code === 'ERR_NOT_FOUND'
+}
+
 function isRootPath(value: string): boolean {
   return value === parse(value).root
+}
+
+function isSameOrWithin(parent: string, child: string): boolean {
+  const fromParent = relative(parent, child)
+  return (
+    fromParent === '' ||
+    (fromParent !== '..' && !fromParent.startsWith(`..${sep}`) && !isAbsolute(fromParent))
+  )
+}
+
+function isWithin(parent: string, child: string): boolean {
+  const fromParent = relative(parent, child)
+  return (
+    fromParent !== '' &&
+    fromParent !== '..' &&
+    !fromParent.startsWith(`..${sep}`) &&
+    !isAbsolute(fromParent)
+  )
 }
 
 function hasControlCharacter(value: string): boolean {
@@ -92,7 +132,11 @@ export function resolveDataDirectory(
     : normalizeDataDirectory(value.dataDir)
 }
 
-async function inspectPersistentDirectory(path: string): Promise<PersistentDirectoryState> {
+async function inspectPersistentDirectory(
+  path: string,
+  selectedDirectory?: string,
+  legacyDirectory?: string
+): Promise<PersistentDirectoryState> {
   let stats
   try {
     stats = await stat(path)
@@ -107,11 +151,33 @@ async function inspectPersistentDirectory(path: string): Promise<PersistentDirec
     throw new DataDirectoryError(`Persistent store "${path}" must be a directory`)
   }
 
+  let canonicalPath: string
+  try {
+    canonicalPath = await realpath(path)
+  } catch (err) {
+    throw new DataDirectoryError(`Cannot resolve persistent store "${path}": ${errorMessage(err)}`)
+  }
+
+  if (selectedDirectory !== undefined && !isWithin(selectedDirectory, canonicalPath)) {
+    throw new DataDirectoryError(
+      `Persistent store "${path}" resolves outside selected data directory "${selectedDirectory}"`
+    )
+  }
+  if (legacyDirectory !== undefined && isSameOrWithin(legacyDirectory, canonicalPath)) {
+    throw new DataDirectoryError(
+      `Persistent store "${path}" resolves into legacy data directory "${legacyDirectory}"`
+    )
+  }
+
   let entries
   try {
     entries = await opendir(path)
     try {
-      return { isDirectory: true, hasEntries: (await entries.read()) !== null }
+      return {
+        isDirectory: true,
+        hasEntries: (await entries.read()) !== null,
+        canonicalPath
+      }
     } finally {
       await entries.close()
     }
@@ -120,10 +186,18 @@ async function inspectPersistentDirectory(path: string): Promise<PersistentDirec
   }
 }
 
-async function inspectPersistentStore(dataDirectory: string): Promise<PersistentStoreState> {
+async function inspectPersistentStore(
+  dataDirectory: string,
+  selectedDirectory?: string,
+  legacyDirectory?: string
+): Promise<PersistentStoreState> {
   const [blockstore, datastore] = await Promise.all([
-    inspectPersistentDirectory(join(dataDirectory, 'blockstore')),
-    inspectPersistentDirectory(join(dataDirectory, 'datastore'))
+    inspectPersistentDirectory(
+      join(dataDirectory, 'blockstore'),
+      selectedDirectory,
+      legacyDirectory
+    ),
+    inspectPersistentDirectory(join(dataDirectory, 'datastore'), selectedDirectory, legacyDirectory)
   ])
   return { blockstore, datastore }
 }
@@ -132,13 +206,110 @@ function isPopulated(store: PersistentStoreState): boolean {
   return store.blockstore.hasEntries || store.datastore.hasEntries
 }
 
-function isInitialized(store: PersistentStoreState): boolean {
-  return store.blockstore.isDirectory && store.datastore.isDirectory && store.datastore.hasEntries
+async function readOptionalDatastoreValue(
+  dataDirectory: string,
+  key: Key
+): Promise<Uint8Array | null> {
+  const store = new FsDatastore(join(dataDirectory, 'datastore'), { createIfMissing: false })
+
+  try {
+    return await store.get(key)
+  } catch (err) {
+    if (isNotFound(err)) {
+      return null
+    }
+    throw new DataDirectoryError(
+      `Cannot read "${key.toString()}" from "${join(dataDirectory, 'datastore')}": ` +
+        errorMessage(err)
+    )
+  }
+}
+
+async function readOptionalCheckpoint(dataDirectory: string): Promise<HealthCheckpoint | null> {
+  const value = await readOptionalDatastoreValue(dataDirectory, CHECKPOINT_KEY)
+  if (value === null) {
+    return null
+  }
+
+  try {
+    return parseCheckpoint(JSON.parse(decoder.decode(value)) as unknown, Date.now())
+  } catch (err) {
+    if (err instanceof SyntaxError) {
+      return null
+    }
+    throw err
+  }
+}
+
+function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
+  return Buffer.from(left).equals(Buffer.from(right))
+}
+
+async function assertMigrationIntegrity(
+  targetDirectory: string,
+  legacyDirectory: string,
+  target: PersistentStoreState,
+  legacy: PersistentStoreState,
+  membershipVersion?: string
+): Promise<void> {
+  if (!isPopulated(legacy)) {
+    return
+  }
+
+  if (legacy.blockstore.hasEntries && !target.blockstore.hasEntries) {
+    throw new DataDirectoryError(
+      `Data directory "${targetDirectory}" has no copied blockstore content while legacy ` +
+        `directory "${legacyDirectory}" is populated. Copy the complete legacy directory and retry.`
+    )
+  }
+  if (!target.datastore.isDirectory) {
+    throw new DataDirectoryError(
+      `Data directory "${targetDirectory}" has no copied datastore while legacy directory ` +
+        `"${legacyDirectory}" contains persistent node state. Copy the complete legacy directory ` +
+        'and retry.'
+    )
+  }
+
+  const legacyIdentity = await readOptionalDatastoreValue(legacyDirectory, SELF_KEY)
+  if (legacyIdentity !== null) {
+    const targetIdentity = await readOptionalDatastoreValue(targetDirectory, SELF_KEY)
+    if (targetIdentity === null) {
+      throw new DataDirectoryError(
+        `Data directory "${targetDirectory}" is missing the legacy peer identity. Copy ` +
+          `datastore/pkcs8/self.data from "${legacyDirectory}" with the complete store and retry.`
+      )
+    }
+    if (!equalBytes(legacyIdentity, targetIdentity)) {
+      throw new DataDirectoryError(
+        `Data directory "${targetDirectory}" contains a peer identity that does not match ` +
+          `"${legacyDirectory}". Refusing to switch the node to a different Peer ID.`
+      )
+    }
+  }
+
+  if (membershipVersion !== undefined) {
+    const legacyCheckpoint = await readOptionalCheckpoint(legacyDirectory)
+    if (legacyCheckpoint?.membershipVersion === membershipVersion) {
+      const targetCheckpoint = await readOptionalCheckpoint(targetDirectory)
+      if (
+        targetCheckpoint === null ||
+        targetCheckpoint.membershipVersion !== membershipVersion ||
+        targetCheckpoint.height < legacyCheckpoint.height ||
+        targetCheckpoint.completedAt < legacyCheckpoint.completedAt
+      ) {
+        throw new DataDirectoryError(
+          `Data directory "${targetDirectory}" does not preserve the legacy health checkpoint ` +
+            `for membership ${membershipVersion}. Copy the complete datastore, including ` +
+            '/adm/health/checkpoint, and retry.'
+        )
+      }
+    }
+  }
 }
 
 async function ensureDirectory(dataDirectory: string): Promise<void> {
   try {
-    await mkdir(dataDirectory, { recursive: true })
+    await mkdir(dataDirectory, { recursive: true, mode: 0o700 })
   } catch (err) {
     throw new DataDirectoryError(
       `Cannot create data directory "${dataDirectory}": ${errorMessage(err)}`
@@ -157,6 +328,13 @@ async function ensureDirectory(dataDirectory: string): Promise<void> {
   if (!stats.isDirectory()) {
     throw new DataDirectoryError(`Data directory "${dataDirectory}" must be a directory`)
   }
+}
+
+async function ensureStoreDirectories(dataDirectory: string): Promise<void> {
+  await Promise.all([
+    mkdir(join(dataDirectory, 'blockstore'), { recursive: true, mode: 0o700 }),
+    mkdir(join(dataDirectory, 'datastore'), { recursive: true, mode: 0o700 })
+  ])
 }
 
 async function verifyWritable(dataDirectory: string): Promise<void> {
@@ -188,43 +366,85 @@ async function verifyWritable(dataDirectory: string): Promise<void> {
  * store first because the peer key, content, and operational state are one
  * consistency unit.
  *
- * @param dataDirectory Effective normalized directory used for both stores
- * @param legacyDirectory Optional legacy `$HOME/<storeFolder>` path for migration safety
+ * @param dataDirectory Effective directory used for both stores
+ * @param options Preparation mode and optional migration consistency settings
  */
 export async function prepareDataDirectory(
   dataDirectory: string,
-  legacyDirectory?: string
+  options: PrepareDataDirectoryOptions = { explicit: true }
 ): Promise<void> {
-  const normalized = normalizeDataDirectory(dataDirectory)
-  await ensureDirectory(normalized)
+  const selectedPath = options.explicit
+    ? normalizeDataDirectory(dataDirectory)
+    : resolve(dataDirectory)
+  await ensureDirectory(selectedPath)
 
   let canonicalDirectory: string
   try {
-    canonicalDirectory = await realpath(normalized)
+    canonicalDirectory = await realpath(selectedPath)
   } catch (err) {
     throw new DataDirectoryError(
-      `Cannot resolve data directory "${normalized}": ${errorMessage(err)}`
+      `Cannot resolve data directory "${selectedPath}": ${errorMessage(err)}`
     )
   }
 
-  if (isRootPath(canonicalDirectory)) {
-    throw new DataDirectoryError(`Data directory "${normalized}" resolves to the filesystem root`)
+  if (options.explicit && isRootPath(canonicalDirectory)) {
+    throw new DataDirectoryError(`Data directory "${selectedPath}" resolves to the filesystem root`)
   }
 
-  if (legacyDirectory !== undefined && resolve(legacyDirectory) !== normalized) {
+  if (options.explicit && options.legacyDirectory !== undefined) {
+    const legacyPath = resolve(options.legacyDirectory)
+    let canonicalLegacy: string | undefined
+    try {
+      canonicalLegacy = await realpath(legacyPath)
+    } catch (err) {
+      if (!isMissing(err)) {
+        throw new DataDirectoryError(
+          `Cannot resolve legacy data directory "${legacyPath}": ${errorMessage(err)}`
+        )
+      }
+    }
+
     const [targetStore, legacyStore] = await Promise.all([
-      inspectPersistentStore(normalized),
-      inspectPersistentStore(resolve(legacyDirectory))
+      inspectPersistentStore(selectedPath, canonicalDirectory, canonicalLegacy),
+      canonicalLegacy === undefined
+        ? {
+            blockstore: { isDirectory: false, hasEntries: false },
+            datastore: { isDirectory: false, hasEntries: false }
+          }
+        : inspectPersistentStore(legacyPath)
     ])
 
-    if (isPopulated(legacyStore) && !isInitialized(targetStore)) {
+    if (
+      canonicalLegacy !== undefined &&
+      canonicalLegacy === canonicalDirectory &&
+      legacyPath !== selectedPath
+    ) {
       throw new DataDirectoryError(
-        `Data directory "${normalized}" is empty or uninitialized while legacy directory ` +
-          `"${resolve(legacyDirectory)}" contains persistent node state. Stop the node, copy the ` +
-          'complete legacy directory into the target, verify ownership and content, and retry.'
+        `Data directory "${selectedPath}" resolves to the legacy directory "${legacyPath}". ` +
+          'Use a separate path for migrated state.'
       )
     }
+
+    if (canonicalLegacy !== undefined && canonicalLegacy !== canonicalDirectory) {
+      await assertMigrationIntegrity(
+        selectedPath,
+        legacyPath,
+        targetStore,
+        legacyStore,
+        options.membershipVersion
+      )
+    }
+  } else if (options.explicit) {
+    await inspectPersistentStore(selectedPath, canonicalDirectory)
   }
 
-  await verifyWritable(normalized)
+  await ensureStoreDirectories(selectedPath)
+
+  if (options.explicit) {
+    await verifyWritable(selectedPath)
+  }
+  await Promise.all([
+    verifyWritable(join(selectedPath, 'blockstore')),
+    verifyWritable(join(selectedPath, 'datastore'))
+  ])
 }

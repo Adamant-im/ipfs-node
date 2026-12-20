@@ -17,7 +17,7 @@ and nothing is published to npm, so there is no global package to install and no
 
 | Requirement  | Detail                                                                     |
 | ------------ | -------------------------------------------------------------------------- |
-| Node.js      | Version 24. `.nvmrc` contains `24` and `engines.node` is `>=24.0.0`        |
+| Node.js      | 24.15.0 or later on 24.x; `.nvmrc` pins 24.19.0                            |
 | Git and npm  | npm 12.0.2 and `npm ci` access to the npm registry                         |
 | Filesystem   | A POSIX filesystem for `dataDir` or the `$HOME/<storeFolder>` fallback     |
 | Inbound TCP  | The libp2p listen port, `4001` in the shipped examples                     |
@@ -26,8 +26,8 @@ and nothing is published to npm, so there is no global package to install and no
 | TLS          | A TLS-terminating reverse proxy in front of `serverPort`                   |
 
 The repository ships an `.nvmrc`, so `nvm use` inside the checkout selects the supported Node.js
-line. Match it before installing; `npm ci` on an older runtime is not supported by `engines`. The
-`packageManager` field pins npm 12.0.2, including strict dependency-script enforcement.
+line. Node 24.15.0 or later is required because npm 12.0.2 refuses older Node 24 patch releases.
+The `packageManager` field pins npm 12.0.2, including strict dependency-script enforcement.
 
 The blockstore and the datastore are plain directory trees written by `blockstore-fs` and
 `datastore-fs`. Both live under one effective data directory: the absolute `dataDir` when configured,
@@ -53,7 +53,8 @@ git clone https://github.com/Adamant-im/ipfs-node.git
 cd ipfs-node
 nvm install
 nvm use
-npm ci
+npm install --global npm@12.0.2
+npm ci --ignore-scripts=false
 npm run build
 ```
 
@@ -88,7 +89,7 @@ operating systems or CPU architectures. Reviewed `esbuild` and `fsevents` script
 `.npmrc` sets `strict-allow-scripts=true`, so a newly introduced dependency script fails the
 install instead of running unreviewed.
 
-If the selected Node.js installation still carries npm 11, install the repository version once:
+Install the repository npm version before the clean install:
 
 ```bash
 npm install --global npm@12.0.2
@@ -99,7 +100,9 @@ npm install --global npm@12.0.2
 - auditing the dependency tree without executing package code
 - building the documentation site, which never loads the runtime node
 
-It is not suitable for running the service, for `npm test`, or for producing a deployable tree.
+It is not suitable for running the service, for `npm test`, or for producing a deployable tree. A
+user-level npm opt-out remains respected; use `npm ci --ignore-scripts=false` only when the
+operator intends to execute the reviewed root and dependency lifecycle scripts.
 
 ## Dependency notes
 
@@ -116,10 +119,10 @@ configured here. That pulls two things into the tree:
 production dependency set. `npm run security:audit:raw` runs npm's own reporter with the same
 omissions at `--audit-level=high`.
 
-A full `npm audit` reports zero findings for the current lockfile. `package.json` overrides Vite
-to 6.4.6 and minimatch to 11.0.19 so VitePress and nodemon do not retain vulnerable older transitive
-versions. The Vite override remains within the Vue plugin's supported peer range, and the
-documentation build and nodemon matcher are exercised in repository validation.
+A full `npm audit` reports zero findings for the current lockfile. `package.json` overrides Vite to
+6.4.6 even though VitePress 1.6.4 declares Vite 5, because the locked Vue plugin accepts Vite 6 and
+every `docs:build` must keep that combination verified. It also overrides minimatch to 11.0.19
+outside nodemon 3.1.14's declaration; `npm run test:tooling` verifies nodemon's matcher contract.
 
 ```bash
 npm run security:audit
@@ -200,7 +203,8 @@ Notes on the unit:
   store is `/var/lib/ipfs-node/.adm-ipfs`.
 - `WorkingDirectory=` is what makes the relative `dist/index.js` in `ExecStart=` resolve. Point it
   at the checkout.
-- Replace `/usr/local/bin/node` with the absolute path of the Node.js 24 binary. systemd reads no
+- Replace `/usr/local/bin/node` with the absolute path of a Node.js 24.15.0 or later binary.
+  systemd reads no
   shell profile, so an nvm-managed `node` is not on the unit's `PATH`; run `command -v node` in a
   shell where `nvm use` has selected the right line and use that path.
 - `TimeoutStopSec=30` leaves room for the shutdown sequence described below. Anything under 20

@@ -17,15 +17,14 @@ container instead, use [Docker](/guide/docker).
 
 | Requirement        | Detail                                                                       |
 | ------------------ | ---------------------------------------------------------------------------- |
-| Node.js 24         | `.nvmrc` pins the major version and `engines.node` is `>=24.0.0`             |
-| Git and npm        | The project is distributed as source and is not published to npm             |
+| Node.js 24         | 24.15.0 or later; `.nvmrc` pins 24.19.0 and `engines.node` starts at 24.15.0 |
+| Git and npm        | npm 12.0.2; the project is distributed as source, not published to npm       |
 | Reverse proxy      | Required for any public deployment; the process does not terminate TLS       |
 | Administrative key | Needed for operator endpoints; generate one with `openssl rand -hex 32`      |
 | Two TCP ports      | `serverPort` for the HTTP API and the `peerDiscovery.listen` port for libp2p |
 
-Install Node.js 24 with nvm so that `nvm use` inside the repository selects the version recorded in
-`.nvmrc`. Any Node.js 24 installation works; `.nvmrc` only makes the choice explicit and keeps
-contributors on one version.
+Install the `.nvmrc` Node.js version with nvm. npm 12.0.2 requires Node.js 24.15.0 or later on the
+24.x line, so older Node 24 patch releases are not valid source-build environments.
 
 TLS is not handled at the application level. The node logs a warning about this on every start, so
 put a TLS-terminating reverse proxy in front of it before exposing it to the internet, and read
@@ -41,7 +40,8 @@ real secret rather than editing an example by hand.
 git clone https://github.com/Adamant-im/ipfs-node.git
 cd ipfs-node
 nvm use
-npm ci
+npm install --global npm@12.0.2
+npm ci --ignore-scripts=false
 npm run build
 node dist/index.js
 ```
@@ -49,7 +49,9 @@ node dist/index.js
 `npm ci` installs the platform-specific optional package that carries `node-datachannel`, the
 native module reached through Helia's `@libp2p/webrtc` dependency. Keep optional dependencies
 enabled and run the install on the target operating system and CPU architecture. Reviewed build
-and development scripts remain enabled; `.npmrc` fails a newly introduced unreviewed script.
+and development scripts remain enabled; `.npmrc` fails a newly introduced unreviewed script. The
+explicit `--ignore-scripts=false` is useful when a user-level npm config opted out and the
+operator intentionally chooses a runnable, reviewed install.
 
 The build compiles TypeScript into `dist/`. Rerun `npm run build` after every code change; the
 running process does not pick up source edits on its own.
