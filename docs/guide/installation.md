@@ -17,24 +17,23 @@ and nothing is published to npm, so there is no global package to install and no
 
 | Requirement  | Detail                                                                     |
 | ------------ | -------------------------------------------------------------------------- |
-| Node.js      | Version 24. `.nvmrc` contains `24` and `engines.node` is `>=24.0.0`        |
-| Git and npm  | `npm ci` installs from `package-lock.json` and must reach GitHub releases  |
-| Filesystem   | A POSIX filesystem for the store directory `$HOME/<storeFolder>`           |
+| Node.js      | 24.15.0 or later on 24.x; `.nvmrc` pins 24.19.0                            |
+| Git and npm  | npm 12.0.2 and `npm ci` access to the npm registry                         |
+| Filesystem   | A POSIX filesystem for `dataDir` or the `$HOME/<storeFolder>` fallback     |
 | Inbound TCP  | The libp2p listen port, `4001` in the shipped examples                     |
 | Outbound TCP | To every peer multiaddr in `nodes` and `peerDiscovery.bootstrap`           |
 | HTTP port    | `serverPort`, `4000` in the shipped examples, bound to a private interface |
 | TLS          | A TLS-terminating reverse proxy in front of `serverPort`                   |
 
 The repository ships an `.nvmrc`, so `nvm use` inside the checkout selects the supported Node.js
-line. Match it before installing; `npm ci` on an older runtime is not supported by `engines`.
+line. Node 24.15.0 or later is required because npm 12.0.2 refuses older Node 24 patch releases.
+The `packageManager` field pins npm 12.0.2, including strict dependency-script enforcement.
 
 The blockstore and the datastore are plain directory trees written by `blockstore-fs` and
-`datastore-fs`. Both live under the home directory of the process user: `blockstorePath` is
-`$HOME/<storeFolder>/blockstore` and `datastorePath` is `$HOME/<storeFolder>/datastore`, with
-`storeFolder` defaulting to `.adm-ipfs` in the shipped configuration. The parent path is the home
-directory of the process user, not a configuration option; an optional absolute `dataDir` is
-tracked as [issue #30](https://github.com/Adamant-im/ipfs-node/issues/30) and is not implemented. Decide which home directory the service user has
-before the first start, because moving the store later moves the peer identity with it.
+`datastore-fs`. Both live under one effective data directory: the absolute `dataDir` when configured,
+or `$HOME/<storeFolder>` as the backward-compatible fallback. `storeFolder` is `.adm-ipfs` in the
+shipped configuration. Moving the directory also moves the peer identity, pins, content, repair
+evidence, and health checkpoint, so choose and test the location before accepting production data.
 
 libp2p listens on the multiaddrs in `peerDiscovery.listen`, `/ip4/0.0.0.0/tcp/4001` in the shipped
 examples. Peers dial that address directly: the node runs TCP only, with no NAT traversal, no
@@ -54,7 +53,8 @@ git clone https://github.com/Adamant-im/ipfs-node.git
 cd ipfs-node
 nvm install
 nvm use
-npm ci
+npm install --global npm@12.0.2
+npm ci --ignore-scripts=false
 npm run build
 ```
 
@@ -83,29 +83,34 @@ The first log line names the configuration file that was read. The process also 
 a warning that TLS is not handled at the application level, and a warning while `trustProxy` is
 `false`.
 
-`npm ci` must run install scripts. `helia` depends on `@helia/libp2p`, which depends on
-`@libp2p/webrtc`, whose `node-datachannel` native module downloads a prebuilt binary from GitHub
-releases during installation. npm 12 blocks that download unless the package is listed in
-`package.json` `allowScripts`; this repository already lists it, and `.npmrc` sets
-`strict-allow-scripts=true` so a new unreviewed install script fails the install instead of
-silently skipping. Installing with `--ignore-scripts` produces a tree that fails at startup, and an
-installer that reaches the npm registry but not GitHub releases fails the same way.
+`npm ci` installs the matching `@node-datachannel/<platform>` optional package that carries the
+prebuilt used by `@libp2p/webrtc`. Do not omit optional dependencies or copy `node_modules` between
+operating systems or CPU architectures. Reviewed `esbuild` and `fsevents` scripts still run;
+`.npmrc` sets `strict-allow-scripts=true`, so a newly introduced dependency script fails the
+install instead of running unreviewed.
+
+Install the repository npm version before the clean install:
+
+```bash
+npm install --global npm@12.0.2
+```
 
 `--ignore-scripts` is useful for two things and nothing else:
 
 - auditing the dependency tree without executing package code
 - building the documentation site, which never loads the runtime node
 
-It is not suitable for running the service, for `npm test`, or for producing a deployable tree.
+It is not suitable for running the service, for `npm test`, or for producing a deployable tree. A
+user-level npm opt-out remains respected; use `npm ci --ignore-scripts=false` only when the
+operator intends to execute the reviewed root and dependency lifecycle scripts.
 
 ## Dependency notes
 
 `helia` depends on `@helia/libp2p`, which depends on `@libp2p/webrtc` even though WebRTC is never
 configured here. That pulls two things into the tree:
 
-- `node-datachannel`, a native module whose prebuilt binary is downloaded from GitHub releases
-  during `npm install`. npm 12 runs that script only because `allowScripts` names the package.
-  Upstream publishes both glibc and musl builds, but glibc is the one this project is tested on.
+- `node-datachannel`, whose prebuilt is delivered by a platform-specific optional npm package.
+  Upstream publishes both glibc and musl builds, but glibc is the one this project is tested on
 - `react-native-webrtc`, and through it `react-native` and its Metro bundler, in the development
   tree only
 
@@ -114,9 +119,10 @@ configured here. That pulls two things into the tree:
 production dependency set. `npm run security:audit:raw` runs npm's own reporter with the same
 omissions at `--audit-level=high`.
 
-A bare `npm audit --omit=dev` uses a wider scope and additionally surfaces advisories against Metro
-and its `image-size` dependency. Metro is a React Native build tool that this service never loads,
-which is why the repository policy omits peer dependencies. Re-check these when Helia is upgraded.
+A full `npm audit` reports zero findings for the current lockfile. `package.json` overrides Vite to
+6.4.6 even though VitePress 1.6.4 declares Vite 5, because the locked Vue plugin accepts Vite 6 and
+every `docs:build` must keep that combination verified. It also overrides minimatch to 11.0.19
+outside nodemon 3.1.14's declaration; `npm run test:tooling` verifies nodemon's matcher contract.
 
 ```bash
 npm run security:audit
@@ -192,12 +198,13 @@ Notes on the unit:
 
 - Run the service as a dedicated unprivileged account. Create `ipfs-node`, give it
   `/var/lib/ipfs-node` as its home, and make it the owner of both that directory and the checkout.
-- `Environment=HOME=` decides where the store goes. `storeFolder` is resolved from the home
-  directory of the process user, so with the shipped value the store is
-  `/var/lib/ipfs-node/.adm-ipfs`.
+- The effective store path is `dataDir` when present. Without it, `Environment=HOME=` decides where
+  the store goes: `storeFolder` is resolved from the home directory, so with the shipped value the
+  store is `/var/lib/ipfs-node/.adm-ipfs`.
 - `WorkingDirectory=` is what makes the relative `dist/index.js` in `ExecStart=` resolve. Point it
   at the checkout.
-- Replace `/usr/local/bin/node` with the absolute path of the Node.js 24 binary. systemd reads no
+- Replace `/usr/local/bin/node` with the absolute path of a Node.js 24.15.0 or later binary.
+  systemd reads no
   shell profile, so an nvm-managed `node` is not on the unit's `PATH`; run `command -v node` in a
   shell where `nvm use` has selected the right line and use that path.
 - `TimeoutStopSec=30` leaves room for the shutdown sequence described below. Anything under 20
@@ -318,8 +325,8 @@ sudo systemctl disable --now ipfs-node
 
 Under PM2, use `pm2 delete "IPFS node"` and remove the saved process list.
 
-Then remove the store directory. With the shipped `storeFolder` that is `~/.adm-ipfs` in the home
-directory of the service user:
+Then remove the effective data directory. With no `dataDir` override and the shipped `storeFolder`,
+that is `~/.adm-ipfs` in the home directory of the service user:
 
 ```bash
 rm -rf /var/lib/ipfs-node/.adm-ipfs

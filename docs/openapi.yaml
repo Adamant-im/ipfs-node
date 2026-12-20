@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: ADAMANT IPFS Node API
-  version: 0.1.0
+  version: 0.2.0
   description: >-
     Stable client, lifecycle, and node-health contract. Low-level Helia,
     libp2p, and optional debug operator routes are intentionally excluded.

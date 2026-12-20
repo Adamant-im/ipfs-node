@@ -15,22 +15,14 @@ const MEMBERSHIP_VERSION = /^[0-9a-f]{64}$/
  * A checkpoint dated after the current time is only possible if the clock went
  * backwards, which invalidates the round it claims.
  */
-const CLOCK_TOLERANCE_MS = 60_000
+export const CHECKPOINT_CLOCK_TOLERANCE_MS = 60_000
 
 function isCount(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0
 }
 
-/**
- * Accept only a checkpoint this node could have written.
- *
- * `Number.isSafeInteger` alone admits negative timestamps and peer counts, and
- * a height arbitrarily far in the future. The last of those is not merely
- * cosmetic: `evaluateHealth` carries a height forward with `Math.max`, so one
- * bad value would be advertised by a `ready` node for the rest of its life and
- * could never be corrected by a genuine round.
- */
-export function parseCheckpoint(value: unknown, now: number): HealthCheckpoint | null {
+/** Validate checkpoint shape without applying a host-clock comparison. */
+export function parseCheckpointShape(value: unknown): HealthCheckpoint | null {
   if (typeof value !== 'object' || value === null) {
     return null
   }
@@ -44,8 +36,7 @@ export function parseCheckpoint(value: unknown, now: number): HealthCheckpoint |
     typeof item.membershipVersion !== 'string' ||
     !MEMBERSHIP_VERSION.test(item.membershipVersion) ||
     // The round starts at or before the attempt that completed it.
-    item.height > item.completedAt ||
-    item.completedAt > now + CLOCK_TOLERANCE_MS
+    item.height > item.completedAt
   ) {
     return null
   }
@@ -56,6 +47,25 @@ export function parseCheckpoint(value: unknown, now: number): HealthCheckpoint |
     membershipVersion: item.membershipVersion,
     attestedPeers: item.attestedPeers
   }
+}
+
+/** Whether a structurally valid checkpoint is too far ahead of the local clock. */
+export function checkpointAheadOfClock(checkpoint: HealthCheckpoint, now: number): boolean {
+  return checkpoint.completedAt > now + CHECKPOINT_CLOCK_TOLERANCE_MS
+}
+
+/**
+ * Accept only a checkpoint this node could have written.
+ *
+ * `Number.isSafeInteger` alone admits negative timestamps and peer counts, and
+ * a height arbitrarily far in the future. The last of those is not merely
+ * cosmetic: `evaluateHealth` carries a height forward with `Math.max`, so one
+ * bad value would be advertised by a `ready` node for the rest of its life and
+ * could never be corrected by a genuine round.
+ */
+export function parseCheckpoint(value: unknown, now: number): HealthCheckpoint | null {
+  const checkpoint = parseCheckpointShape(value)
+  return checkpoint !== null && !checkpointAheadOfClock(checkpoint, now) ? checkpoint : null
 }
 
 /**

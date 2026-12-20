@@ -99,8 +99,6 @@ The following are tracked as open work and are **not available today**:
   node, and changing that list resets the health checkpoint epoch.
 - Traffic accounting and monthly limits ([#29](https://github.com/Adamant-im/ipfs-node/issues/29)). The node applies rate and concurrency limits, but
   does not meter transferred bytes per client or enforce a volume budget.
-- Absolute `dataDir` ([#30](https://github.com/Adamant-im/ipfs-node/issues/30)). The store is always resolved under the home directory as
-  `$HOME/<storeFolder>`, so relocating it means changing `HOME` or the folder name.
 - Public IPFS interoperability ([#31](https://github.com/Adamant-im/ipfs-node/issues/31)). Content stored here is not retrievable from the public IPFS
   network, and public content is not retrievable through this node.
 

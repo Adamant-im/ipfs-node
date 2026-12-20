@@ -17,15 +17,14 @@ container instead, use [Docker](/guide/docker).
 
 | Requirement        | Detail                                                                       |
 | ------------------ | ---------------------------------------------------------------------------- |
-| Node.js 24         | `.nvmrc` pins the major version and `engines.node` is `>=24.0.0`             |
-| Git and npm        | The project is distributed as source and is not published to npm             |
+| Node.js 24         | 24.15.0 or later; `.nvmrc` pins 24.19.0 and `engines.node` starts at 24.15.0 |
+| Git and npm        | npm 12.0.2; the project is distributed as source, not published to npm       |
 | Reverse proxy      | Required for any public deployment; the process does not terminate TLS       |
 | Administrative key | Needed for operator endpoints; generate one with `openssl rand -hex 32`      |
 | Two TCP ports      | `serverPort` for the HTTP API and the `peerDiscovery.listen` port for libp2p |
 
-Install Node.js 24 with nvm so that `nvm use` inside the repository selects the version recorded in
-`.nvmrc`. Any Node.js 24 installation works; `.nvmrc` only makes the choice explicit and keeps
-contributors on one version.
+Install the `.nvmrc` Node.js version with nvm. npm 12.0.2 requires Node.js 24.15.0 or later on the
+24.x line, so older Node 24 patch releases are not valid source-build environments.
 
 TLS is not handled at the application level. The node logs a warning about this on every start, so
 put a TLS-terminating reverse proxy in front of it before exposing it to the internet, and read
@@ -41,17 +40,18 @@ real secret rather than editing an example by hand.
 git clone https://github.com/Adamant-im/ipfs-node.git
 cd ipfs-node
 nvm use
-npm ci
+npm install --global npm@12.0.2
+npm ci --ignore-scripts=false
 npm run build
 node dist/index.js
 ```
 
-`npm ci` must run install scripts. Helia depends on `@libp2p/webrtc`, whose
-`node-datachannel` native module downloads a prebuilt binary during installation. npm 12 blocks
-that download unless the package is listed in `package.json` `allowScripts`; this repository
-already lists it. Installing with `--ignore-scripts` produces a dependency tree that fails at
-startup; that flag is suitable only for auditing dependencies and for building the documentation
-site.
+`npm ci` installs the platform-specific optional package that carries `node-datachannel`, the
+native module reached through Helia's `@libp2p/webrtc` dependency. Keep optional dependencies
+enabled and run the install on the target operating system and CPU architecture. Reviewed build
+and development scripts remain enabled; `.npmrc` fails a newly introduced unreviewed script. The
+explicit `--ignore-scripts=false` is useful when a user-level npm config opted out and the
+operator intentionally chooses a runnable, reviewed install.
 
 The build compiles TypeScript into `dist/`. Rerun `npm run build` after every code change; the
 running process does not pick up source edits on its own.
@@ -111,8 +111,8 @@ Notes on the keys above:
   content-routing metadata. That is not by itself privacy, anonymity, trustlessness, or censorship
   resistance
 - `storeFolder` is resolved against the home directory of the process user, so this node keeps its
-  blockstore and datastore in `$HOME/.adm-ipfs`. An absolute data directory is not implemented yet;
-  it is tracked as [issue #30](https://github.com/Adamant-im/ipfs-node/issues/30)
+  blockstore and datastore in `$HOME/.adm-ipfs`. To use an explicit location, add an absolute
+  `dataDir`; omit it on an existing deployment unless the complete store has already been migrated
 - `peerDiscovery.listen` must contain at least one multiaddr even for a standalone node
 - `cors.allowedOrigins` must be non-empty and accepts exact HTTP(S) origins, any-depth subdomain
   wildcards such as `https://*.example.org`, and an exact desktop origin such as `app://.`. A bare
@@ -191,7 +191,7 @@ A check that looks at the status code alone will call a `degraded` node healthy.
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "uptimeMs": 123456,
   "state": "ready",
   "height": 1720614960000,

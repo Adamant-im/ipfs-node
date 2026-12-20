@@ -5,28 +5,32 @@
 # every build depend on a registry round trip.
 #
 # The base is Debian bookworm. Helia pulls @libp2p/webrtc, whose
-# node-datachannel native module downloads a prebuilt binary during install;
-# glibc is the combination this image is built and smoke-tested on. Alpine is
-# not offered — musl prebuilds exist upstream, but nothing here has validated
-# that runtime, and an untested base is not a supported one.
+# node-datachannel module resolves a prebuilt binary from a platform-specific
+# optional npm package; glibc is the combination this image is built and
+# smoke-tested on. Alpine is not offered — musl prebuilds exist upstream, but
+# nothing here has validated that runtime, and an untested base is not a
+# supported one.
 #
-# Persistent state lives under HOME. `storeFolder` in the configuration file is
-# resolved from the home directory of the process user (src/store.ts), so the
-# image pins HOME to /data and a single /data volume holds the blockstore, the
-# datastore, the libp2p peer identity, the pin set, the lifecycle registry, the
-# repair cursor, and the health checkpoint. See Adamant-im/ipfs-node#30 for the
-# planned absolute `dataDir` option.
+# The effective data directory is `dataDir` when configured. Without it,
+# `storeFolder` remains relative to HOME. The image pins HOME to /data and a
+# single /data volume holds the blockstore, datastore, peer identity, pin set,
+# lifecycle registry, repair cursor, and health checkpoint in either layout.
 
-ARG NODE_IMAGE=node:24.13.0-bookworm-slim
+ARG NODE_IMAGE=node:24.19.0-bookworm-slim
+ARG NPM_VERSION=12.0.2
 
 FROM ${NODE_IMAGE} AS build
 
 WORKDIR /app
 
-# Install scripts must run: @libp2p/webrtc pulls node-datachannel, whose binary
-# is downloaded here. package.json allowScripts permits that download; .npmrc
-# fails the build if a new unreviewed install script appears. A tree installed
-# with --ignore-scripts fails at startup.
+# Official Node images currently carry npm 11, which does not enforce the
+# strict-allow-scripts policy consumed by this lockfile and package metadata.
+ARG NPM_VERSION
+RUN npm install --global "npm@${NPM_VERSION}"
+
+# The lockfile supplies node-datachannel's platform prebuild as an optional npm
+# dependency. Install scripts remain enabled for reviewed build tooling, and
+# .npmrc fails the build if a new unreviewed dependency script appears.
 COPY package.json package-lock.json .npmrc ./
 RUN npm ci
 

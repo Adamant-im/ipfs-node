@@ -15,8 +15,8 @@ Everything here is current behaviour of the code. Option names and defaults are 
 
 Assets worth protecting in a deployment:
 
-- the blockstore and datastore under `$HOME/<storeFolder>`, which hold content blocks, the pin set,
-  and the file lifecycle registry
+- the blockstore and datastore under the effective `dataDir` or `$HOME/<storeFolder>` path, which
+  hold content blocks, the pin set, and the file lifecycle registry
 - the libp2p private key, stored in the datastore at `/pkcs8/self`, which is the node's peer
   identity
 - the administrative API key in the configuration file
@@ -421,10 +421,10 @@ Two practical notes:
 - Semgrep is not an npm dependency of this repository. The script calls the `semgrep` CLI, which has
   to be installed separately.
 - an install for auditing only may use `--ignore-scripts`, but the resulting tree cannot start the
-  node, because a native dependency of the WebRTC transport package needs its install script. Use a
-  normal `npm ci` for anything that has to run. npm 12 also needs that package named in
-  `package.json` `allowScripts`; this repository already lists it, and `.npmrc`
-  `strict-allow-scripts=true` fails the install if a new unreviewed script appears
+  node as a supported deployable tree. Use npm 12.0.2 and
+  `npm ci --ignore-scripts=false` for anything that has to run. It keeps optional platform
+  prebuilds and explicitly selects the reviewed scripts; `.npmrc` `strict-allow-scripts=true` fails
+  the install if a new unreviewed script appears
 
 ## Reporting a vulnerability
 

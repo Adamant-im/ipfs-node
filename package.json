@@ -1,6 +1,6 @@
 {
   "name": "ipfs-node",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Self-hosted IPFS storage node for application file delivery, with bounded disk usage, deterministic replication, repair, health checkpoints, and a REST API",
   "keywords": [
     "ipfs",
@@ -46,6 +46,7 @@
     "docs:build": "npm run docs:api && vitepress build docs && node scripts/check-docs-artifact.mjs",
     "docs:preview": "vitepress preview docs",
     "test:build": "rimraf dist-test && tsc -p tsconfig.test.json",
+    "test:tooling": "node scripts/check-tooling-compatibility.mjs",
     "test": "npm run test:build && npm run test:unit && npm run test:integration",
     "test:unit": "IPFS_NODE_CONFIG=test node --test \"dist-test/test/*.test.js\"",
     "test:integration": "IPFS_NODE_CONFIG=test node --test \"dist-test/test/integration/*.test.js\"",
@@ -60,6 +61,7 @@
   },
   "author": "ADAMANT Foundation <devs@adamant.im>",
   "license": "GPL-3.0",
+  "packageManager": "npm@12.0.2",
   "devDependencies": {
     "@commitlint/cli": "^21.2.2",
     "@commitlint/config-conventional": "^21.0.0",
@@ -80,7 +82,7 @@
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.67.0",
     "vitepress": "1.6.4",
-    "yaml": "2.9.0"
+    "yaml": "^2.9.1"
   },
   "dependencies": {
     "@chainsafe/libp2p-noise": "^17.0.0",
@@ -117,11 +119,18 @@
       "prettier --write"
     ]
   },
+  "overrides": {
+    "vite": "6.4.6",
+    "minimatch": "11.0.19"
+  },
+  "overrideNotes": {
+    "vite": "VitePress 1.6.4 declares Vite 5; Vite 6 is retained only with the Vue plugin peer range and docs:build",
+    "minimatch": "nodemon 3.1.14 declares minimatch 10; test:tooling verifies the CommonJS matcher contract"
+  },
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=24.15.0"
   },
   "allowScripts": {
-    "node-datachannel": true,
     "esbuild": true,
     "fsevents": true
   }

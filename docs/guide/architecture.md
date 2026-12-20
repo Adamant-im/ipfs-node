@@ -90,7 +90,7 @@ lets other operators keep a fixed `multiAddr` for this node.
   |            +----------------+-------------------+                 |
   |                             v                                     |
   |             blockstore-fs  +  datastore-fs                        |
-  |                  $HOME/<storeFolder>                              |
+  |             dataDir or $HOME/<storeFolder>                       |
   |                                                                   |
   |   scheduled jobs: disk usage, peering, garbage collection,        |
   |                   replication repair, health checkpoint           |
@@ -231,8 +231,9 @@ replication tiers and reclamation are described in full in
 
 ## Persistent state
 
-Everything durable lives under one directory, `$HOME/<storeFolder>`, where `storeFolder` defaults to
-`.adm-ipfs`. Both subdirectories are created at startup if they are missing.
+Everything durable lives under one effective directory: `dataDir` when configured, otherwise
+`$HOME/<storeFolder>`, where `storeFolder` defaults to `.adm-ipfs`. Both subdirectories are created
+at startup if they are missing.
 
 | Path          | Contents                                  |
 | ------------- | ----------------------------------------- |
@@ -252,9 +253,10 @@ Losing the datastore is not the same as losing the blockstore. Without it the no
 new peer id, and every other operator's `nodes` entry for it stops matching. Back up and restore the
 whole directory as one unit; see [Persistence](/operations/persistence).
 
-The path is resolved from the home directory of the process user, so it depends on which user runs
-the service, and a service manager that changes `HOME` changes where the data goes. An optional
-absolute `dataDir` option is open work in [issue #30](https://github.com/Adamant-im/ipfs-node/issues/30) and is not implemented.
+An absolute `dataDir` is independent of the process home directory. Without it, the path depends on
+which user runs the service, and a service manager that changes `HOME` changes where the data goes.
+Switching to an empty explicit path beside populated legacy state is refused at startup until the
+complete store is copied.
 
 ## Trust boundaries
 

@@ -13,6 +13,7 @@ import {
   type ReplicationConfig,
   type StorageConfig
 } from './storage/config.js'
+import { DataDirectoryError, normalizeDataDirectory } from './storage/dataDirectory.js'
 
 /**
  * Locate the repository root by walking up to the nearest `package.json`.
@@ -84,6 +85,8 @@ export interface Config {
   nodes: ConfigNode[]
   /** File storage directory, resolved from the user's home directory. */
   storeFolder: string
+  /** Absolute override for the directory that owns all persistent node state. */
+  dataDir?: string
   logLevel: LogLevel
   /** Enable human-oriented log formatting explicitly for local development. */
   prettyLogs: boolean
@@ -340,6 +343,18 @@ export function validateConfig(raw: unknown): Config {
   }
 
   const storeFolder = requireString(root.storeFolder, 'storeFolder')
+  let dataDir: string | undefined
+  if (root.dataDir !== undefined) {
+    const value = requireString(root.dataDir, 'dataDir')
+    try {
+      dataDir = normalizeDataDirectory(value)
+    } catch (err) {
+      if (err instanceof DataDirectoryError) {
+        fail('dataDir', err.message)
+      }
+      throw err
+    }
+  }
   const serverPort = requireInteger(root.serverPort, 'serverPort', 1)
   const diskUsageScanPeriod = requireString(root.diskUsageScanPeriod, 'diskUsageScanPeriod')
   const peeringSchedule =
@@ -421,6 +436,7 @@ export function validateConfig(raw: unknown): Config {
   return {
     nodes: nodes.map(({ name, multiAddr }) => ({ name, multiAddr })),
     storeFolder,
+    dataDir,
     logLevel: logLevel as LogLevel,
     prettyLogs: root.prettyLogs === true,
     peerDiscovery: { bootstrap, listen },
