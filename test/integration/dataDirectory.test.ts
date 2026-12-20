@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmod, cp, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -11,8 +11,10 @@ import { createIpfsNode, type IpfsNode } from '../../src/ipfs-node.js'
 import { loadHealthCheckpoint, saveHealthCheckpoint } from '../../src/health/persistence.js'
 import { createPersistentStores, type PersistentStores } from '../../src/store.js'
 import { DEFAULT_REPLICATION_CONFIG } from '../../src/storage/config.js'
+import { pinFile } from '../../src/storage/pinning.js'
 import { FileRegistry, type FileRecord } from '../../src/storage/registry.js'
 import { repairPolicyVersion, type RepairCycleEvidence } from '../../src/storage/repairEvidence.js'
+import { unixfs } from '@helia/unixfs'
 
 const LISTEN = ['/ip4/127.0.0.1/tcp/0']
 const CONTENT_CID = CID.parse('bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku')
@@ -23,6 +25,7 @@ const CHECKPOINT_KEY = new Key('/adm/health/checkpoint')
 const REPAIR_STATE_KEY = new Key('/adm/health/repair-cycle')
 const MEMBERSHIP = 'a'.repeat(64)
 const REPAIR_POLICY_VERSION = repairPolicyVersion(DEFAULT_REPLICATION_CONFIG.placement)
+const MIGRATION_MARKER_FILE = '.ipfs-node-migration.json'
 
 interface StartedNode {
   node: IpfsNode
@@ -119,6 +122,16 @@ async function saveRepairEvidence(
   evidence: RepairCycleEvidence
 ): Promise<void> {
   await datastore.put(REPAIR_STATE_KEY, new TextEncoder().encode(JSON.stringify(evidence)))
+}
+
+async function readUnixFsFile(stores: StartedNode['stores'], cid: CID): Promise<Buffer> {
+  const chunks: Uint8Array[] = []
+  for await (const chunk of unixfs({ blockstore: stores.blockstore }).cat(cid, {
+    offline: true
+  })) {
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
 }
 
 function temporaryRecord(cid: string, now: number): FileRecord {
@@ -296,6 +309,70 @@ describe('explicit data directory integration', () => {
     }
   })
 
+  it('rejects a present checkpoint with invalid shape', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-malformed-checkpoint-'))
+    const home = join(root, 'home')
+    const sourceStores = legacyStores(home)
+    const target = join(root, 'target')
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(sourceStores)
+      await stopNode(started)
+      started = undefined
+      await cp(sourceStores.dataDirectoryPath, target, { recursive: true })
+      const checkpointPath = join(sourceStores.datastorePath, 'adm', 'health', 'checkpoint.data')
+      await mkdir(join(sourceStores.datastorePath, 'adm', 'health'), { recursive: true })
+      await writeFile(
+        checkpointPath,
+        JSON.stringify({
+          height: 1,
+          membershipVersion: 'a'
+        })
+      )
+
+      await assert.rejects(
+        explicitStores(target, home).open(),
+        /Persistent checkpoint[\s\S]*is malformed/
+      )
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects a malformed target checkpoint during migration', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-malformed-target-'))
+    const home = join(root, 'home')
+    const sourceStores = legacyStores(home)
+    const target = join(root, 'target')
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(sourceStores)
+      await saveHealthCheckpoint(started.stores.datastore, checkpoint(Date.now()))
+      await stopNode(started)
+      started = undefined
+      await cp(sourceStores.dataDirectoryPath, target, { recursive: true })
+      await writeFile(
+        join(target, 'datastore', 'adm', 'health', 'checkpoint.data'),
+        JSON.stringify({ completedAt: Date.now() })
+      )
+
+      await assert.rejects(
+        explicitStores(target, home).open(),
+        /Persistent checkpoint[\s\S]*is malformed/
+      )
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('rejects a migrated checkpoint beyond the clock tolerance', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-clock-'))
     const home = join(root, 'home')
@@ -337,10 +414,6 @@ describe('explicit data directory integration', () => {
       await stopNode(started)
       started = undefined
       await cp(sourceStores.dataDirectoryPath, target, { recursive: true })
-      await saveHealthCheckpoint(
-        new FsDatastore(join(target, 'datastore')),
-        checkpoint(completedAt + 60_000)
-      )
       await saveRepairEvidence(
         new FsDatastore(join(target, 'datastore')),
         repairEvidence(completedAt - 60_000, true)
@@ -348,7 +421,46 @@ describe('explicit data directory integration', () => {
 
       await assert.rejects(
         explicitStores(target, home).open(),
-        /predates the legacy repair-cycle result/
+        /does not preserve legacy record "\/adm\/health\/repair-cycle"/
+      )
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects a copied repair record that lost in-progress cycle state', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-repair-active-'))
+    const home = join(root, 'home')
+    const sourceStores = legacyStores(home)
+    const target = join(root, 'target')
+    const completedAt = Date.now()
+    const active = repairEvidence(completedAt - 60_000, true)
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(sourceStores)
+      active.cursor = 'bafkreig3ml3a53tagqpjbqbh7o6gr3rb2j4bvdbjiq3azpjp6yi7rzhzha'
+      active.startedAt = completedAt
+      active.examined = 50
+      active.checked = 50
+      active.underReplicated = 50
+      active.stillMissing = 50
+      await saveRepairEvidence(started.stores.datastore, active)
+      await stopNode(started)
+      started = undefined
+
+      await cp(sourceStores.dataDirectoryPath, target, { recursive: true })
+      await saveRepairEvidence(
+        new FsDatastore(join(target, 'datastore')),
+        repairEvidence(completedAt - 60_000, true)
+      )
+
+      await assert.rejects(
+        explicitStores(target, home).open(),
+        /does not preserve legacy record "\/adm\/health\/repair-cycle"/
       )
     } finally {
       if (started !== undefined) {
@@ -383,11 +495,12 @@ describe('explicit data directory integration', () => {
       })
       await assert.rejects(
         explicitStores(missingRegistryTarget, home).open(),
-        /missing .* lifecycle registry record/
+        /does not match legacy datastore namespace "adm\/files"/
       )
 
       const newerTarget = join(root, 'newer-target')
       await cp(sourceStores.dataDirectoryPath, newerTarget, { recursive: true })
+      await explicitStores(newerTarget, home).open()
       await saveHealthCheckpoint(
         new FsDatastore(join(newerTarget, 'datastore')),
         checkpoint(completedAt + 60_000)
@@ -398,6 +511,183 @@ describe('explicit data directory integration', () => {
         force: true
       })
       await assert.doesNotReject(explicitStores(newerTarget, home).open())
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('records initial migration before allowing later lifecycle cleanup', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-marker-'))
+    const home = join(root, 'home')
+    const sourceStores = legacyStores(home)
+    const target = join(root, 'target')
+    const now = Date.now()
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(sourceStores)
+      const registry = new FileRegistry(started.stores.datastore)
+      await started.stores.blockstore.put(CONTENT_CID, CONTENT_BYTES)
+      await pinFile(started.node, CONTENT_CID)
+      await registry.markPinIntent(CONTENT_CID.toString())
+      await registry.save(temporaryRecord(CONTENT_CID.toString(), now))
+      await stopNode(started)
+      started = undefined
+      await cp(sourceStores.dataDirectoryPath, target, { recursive: true })
+
+      await explicitStores(target, home).open()
+      await new FsDatastore(join(target, 'datastore')).delete(
+        new Key(`/adm/files/${CONTENT_CID.toString()}`)
+      )
+      await rm(join(target, 'datastore', 'adm', 'pin-intent'), {
+        recursive: true,
+        force: true
+      })
+
+      await assert.doesNotReject(explicitStores(target, home).open())
+      const marker = JSON.parse(await readFile(join(target, MIGRATION_MARKER_FILE), 'utf8')) as {
+        version?: number
+      }
+      assert.equal(marker.version, 1)
+      assert.equal((await stat(join(target, MIGRATION_MARKER_FILE))).mode & 0o777, 0o600)
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves pin metadata through migration and garbage collection', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-pin-metadata-'))
+    const home = join(root, 'home')
+    const sourceStores = legacyStores(home)
+    const incompleteTarget = join(root, 'incomplete-target')
+    const completeTarget = join(root, 'complete-target')
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(sourceStores)
+      await started.stores.blockstore.put(CONTENT_CID, CONTENT_BYTES)
+      await pinFile(started.node, CONTENT_CID)
+      const record = temporaryRecord(CONTENT_CID.toString(), Date.now())
+      await new FileRegistry(started.stores.datastore).save({
+        ...record,
+        state: 'confirmed',
+        expiresAt: null,
+        confirmedAt: Date.now()
+      })
+      await stopNode(started)
+      started = undefined
+
+      await cp(sourceStores.dataDirectoryPath, incompleteTarget, { recursive: true })
+      const incompletePinDir = join(incompleteTarget, 'datastore', 'pinned-block')
+      await rm(incompletePinDir, { recursive: true, force: true })
+      await assert.rejects(
+        explicitStores(incompleteTarget, home).open(),
+        /does not match legacy datastore namespace "pinned-block"/
+      )
+
+      await cp(sourceStores.dataDirectoryPath, completeTarget, { recursive: true })
+      started = await startNode(explicitStores(completeTarget, home))
+      assert.equal(await started.node.pins.isPinned(CONTENT_CID), true)
+      await started.node.gc()
+      assert.deepEqual(
+        await readUnixFsFile(started.stores, CONTENT_CID),
+        Buffer.from(CONTENT_BYTES)
+      )
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects pin-intent loss during initial migration', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-pin-intent-'))
+    const home = join(root, 'home')
+    const sourceStores = legacyStores(home)
+    const target = join(root, 'target')
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(sourceStores)
+      await started.stores.blockstore.put(CONTENT_CID, CONTENT_BYTES)
+      await pinFile(started.node, CONTENT_CID)
+      await new FileRegistry(started.stores.datastore).markPinIntent(CONTENT_CID.toString())
+      await stopNode(started)
+      started = undefined
+      await cp(sourceStores.dataDirectoryPath, target, { recursive: true })
+      await rm(join(target, 'datastore', 'adm', 'pin-intent'), {
+        recursive: true,
+        force: true
+      })
+
+      await assert.rejects(
+        explicitStores(target, home).open(),
+        /does not match legacy datastore namespace "adm\/pin-intent"/
+      )
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects stale bytes under the same lifecycle-record name', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-registry-bytes-'))
+    const home = join(root, 'home')
+    const sourceStores = legacyStores(home)
+    const target = join(root, 'target')
+    const now = Date.now()
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(sourceStores)
+      const registry = new FileRegistry(started.stores.datastore)
+      await registry.save({
+        ...temporaryRecord(CONTENT_CID.toString(), now),
+        state: 'confirmed',
+        expiresAt: null,
+        confirmedAt: now
+      })
+      await stopNode(started)
+      started = undefined
+      await cp(sourceStores.dataDirectoryPath, target, { recursive: true })
+      await new FileRegistry(new FsDatastore(join(target, 'datastore'))).save(
+        temporaryRecord(CONTENT_CID.toString(), now - 60_000)
+      )
+
+      await assert.rejects(
+        explicitStores(target, home).open(),
+        /does not match legacy datastore namespace "adm\/files"/
+      )
+
+      const unreadableTarget = join(root, 'unreadable-registry')
+      await cp(sourceStores.dataDirectoryPath, unreadableTarget, {
+        recursive: true
+      })
+      const unreadableRecord = join(
+        unreadableTarget,
+        'datastore',
+        'adm',
+        'files',
+        `${CONTENT_CID.toString()}.data`
+      )
+      await chmod(unreadableRecord, 0o000)
+      try {
+        await assert.rejects(
+          explicitStores(unreadableTarget, home).open(),
+          /Cannot read datastore namespace[\s\S]*adm\/files/
+        )
+      } finally {
+        await chmod(unreadableRecord, 0o600)
+      }
     } finally {
       if (started !== undefined) {
         await stopNode(started)
@@ -432,10 +722,7 @@ describe('explicit data directory integration', () => {
         'dir'
       )
 
-      await assert.rejects(
-        explicitStores(target, home).open(),
-        /resolves (?:outside selected|into legacy) data directory/
-      )
+      await assert.rejects(explicitStores(target, home).open(), /contains symbolic link/)
       assert.deepEqual(
         await loadHealthCheckpoint(new FsDatastore(sourceStores.datastorePath)),
         sourceCheckpoint
@@ -444,6 +731,23 @@ describe('explicit data directory integration', () => {
       if (started !== undefined) {
         await stopNode(started)
       }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects nested escapes on explicit stores without a legacy directory', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-external-link-'))
+    const home = join(root, 'home')
+    const target = join(root, 'target')
+    const outside = join(root, 'outside')
+    await mkdir(join(target, 'datastore'), { recursive: true })
+    await mkdir(join(target, 'blockstore'), { recursive: true })
+    await mkdir(outside, { recursive: true })
+    await symlink(outside, join(target, 'datastore', 'escape'), 'dir')
+
+    try {
+      await assert.rejects(explicitStores(target, home).open(), /contains symbolic link/)
+    } finally {
       await rm(root, { recursive: true, force: true })
     }
   })
@@ -470,6 +774,18 @@ describe('explicit data directory integration', () => {
     }
   })
 
+  it('rejects a selected path below the legacy root on the first start', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-overlap-'))
+    const home = join(root, 'home')
+    const nested = join(home, '.adm-ipfs', 'custom')
+
+    try {
+      await assert.rejects(explicitStores(nested, home).open(), /is inside legacy directory/)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('refuses incomplete or stale health checkpoints during migration', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-checkpoint-'))
     const home = join(root, 'home')
@@ -489,7 +805,7 @@ describe('explicit data directory integration', () => {
       await new FsDatastore(join(missingTarget, 'datastore')).delete(CHECKPOINT_KEY)
       await assert.rejects(
         explicitStores(missingTarget, home).open(),
-        /does not preserve the legacy health checkpoint/
+        /does not preserve legacy record "\/adm\/health\/checkpoint"/
       )
 
       const lowerTarget = join(root, 'lower-checkpoint')
@@ -502,7 +818,7 @@ describe('explicit data directory integration', () => {
       )
       await assert.rejects(
         explicitStores(lowerTarget, home).open(),
-        /does not preserve the legacy health checkpoint/
+        /does not preserve legacy record "\/adm\/health\/checkpoint"/
       )
 
       const wrongMembershipTarget = join(root, 'wrong-membership')
@@ -513,7 +829,46 @@ describe('explicit data directory integration', () => {
       )
       await assert.rejects(
         explicitStores(wrongMembershipTarget, home).open(),
-        /does not preserve the legacy health checkpoint/
+        /does not preserve legacy record "\/adm\/health\/checkpoint"/
+      )
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('validates the selected checkpoint clock without a visible legacy store', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-no-legacy-clock-'))
+    const home = join(root, 'absent-home')
+    const target = join(root, 'target')
+    const stores = explicitStores(target, home)
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(stores)
+      await saveHealthCheckpoint(started.stores.datastore, checkpoint(Date.now() + 120_000))
+      const checkpointPath = join(stores.datastorePath, 'adm', 'health', 'checkpoint.data')
+      const original = await readFile(checkpointPath)
+      await stopNode(started)
+      started = undefined
+
+      await assert.rejects(
+        explicitStores(target, home).open(),
+        /Selected health checkpoint[\s\S]*ahead of the local clock/
+      )
+      const after = await readFile(checkpointPath)
+      assert.deepEqual(after, original)
+
+      await saveHealthCheckpoint(new FsDatastore(join(target, 'datastore')), checkpoint(Date.now()))
+      await saveRepairEvidence(
+        new FsDatastore(join(target, 'datastore')),
+        repairEvidence(Date.now() + 120_000, true)
+      )
+      await assert.rejects(
+        explicitStores(target, home).open(),
+        /Selected repair-cycle evidence[\s\S]*ahead of the local clock/
       )
     } finally {
       if (started !== undefined) {

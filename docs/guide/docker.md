@@ -163,18 +163,25 @@ Do not change an existing container from the legacy fallback to `dataDir: '/data
 the configuration. During the initial migration, startup refuses an empty target blockstore when
 the source has an actual block, and checks the peer key, current-membership checkpoint, repair
 evidence, lifecycle-registry records, and links that escape the selected paths. This is a set of
-bounded safety checks, not a full comparison of every block. Follow
+bounded safety checks, not a full comparison of every block. Explicit paths do walk their store
+trees for symbolic links on each start; the first migration also walks the retained legacy tree.
+Follow
 [Persistence](/operations/persistence) to copy and independently verify the complete store before
 changing the path.
 
 A named volume is initialized from the image, where `/data` is owned by uid 1000, so ownership is
-correct without an extra step. A host bind mount is not: create the directory with mode `0700` and give it to uid 1000 before the
-first start, or the process cannot keep its stores private and writable.
+correct without an extra step. A host bind mount is not: create the directory with mode `0700` and
+give it to uid 1000 before the first start, or the process cannot keep its stores private and
+writable.
 
 ```bash
-sudo install -d -m 700 /srv/ipfs-node/data
+sudo install -d -o 1000 -g 1000 -m 700 /srv/ipfs-node
+sudo install -d -o 1000 -g 1000 -m 700 /srv/ipfs-node/data
 sudo chown -R 1000:1000 /srv/ipfs-node/data
-sudo getfacl /srv/ipfs-node/data
+if command -v getfacl >/dev/null; then
+  sudo setfacl -R -b /srv/ipfs-node/data
+  sudo getfacl /srv/ipfs-node/data
+fi
 ```
 
 Losing the volume is not recoverable from the image. The node generates a new libp2p peer identity,

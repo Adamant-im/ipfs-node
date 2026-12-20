@@ -20,6 +20,7 @@ other, and restoring a subset of them produces a node that misreports its own st
 | Pin-intent markers               | `datastore/` under `/adm/pin-intent`       | The ability to tell a crashed upload from legacy content               |
 | Health checkpoint                | `datastore/` at `/adm/health/checkpoint`   | Checkpoint height; the node restarts the epoch from `0`                |
 | Repair cursor and cycle evidence | `datastore/` at `/adm/health/repair-cycle` | Repair progress; the next cycle starts over and publishes no coverage  |
+| Completed migration marker       | `.ipfs-node-migration.json` in the root    | Later starts re-compare mutable state against a stale rollback copy    |
 
 ## Where it lives
 
@@ -36,20 +37,25 @@ explicitly when the fallback is in use; see [Installation](/guide/installation) 
 
 An explicit `dataDir` must be absolute and must not resolve to the filesystem root. Startup creates
 new data, blockstore, and datastore directories with mode `0700`, rejects existing non-directory
-paths, refuses store links that escape the selected directory or return to the legacy store, and
+paths, refuses symbolic links anywhere below the selected stores, and
 verifies that the process can open and write them before Helia starts. It does not silently chmod an
 existing operator-managed directory or mount.
 
 If a populated legacy directory is still present, startup applies bounded migration checks. During
 the initial copy, a target cannot have an empty blockstore when the legacy blockstore contains an
-actual block, and empty shard directories do not count as blocks. When the legacy store has a peer
-key, the target must have the same key. A valid checkpoint for the current membership must have a
-matching, non-regressing target checkpoint; matching repair evidence and lifecycle-registry records
-are also checked. A target checkpoint newer than the source marks the destination as already
-operated, so mutable garbage-collection and lifecycle state may differ on later starts. Repair
-evidence still cannot regress. These checks do not enumerate every legacy block or compare file
-contents. Operators must still copy and verify the complete store, including a known-CID
-byte-for-byte retrieval, rather than treating startup as a backup verifier.
+actual block, and empty shard directories do not count as blocks. The target must have the same
+peer key; current-membership checkpoint, repair evidence, lifecycle records, pin-intent markers,
+direct-pin metadata, and per-block pin metadata must match byte-for-byte. A valid migration writes
+`.ipfs-node-migration.json` so later target restarts can allow its legitimate lifecycle changes
+without re-validating mutable files against a stale source. The marker also means the old copy is
+no longer authoritative; keep rollback safety under operator control as described below.
+
+These checks do not enumerate every legacy CID or compare block contents. They do, however, walk
+the selected blockstore and datastore trees to reject nested links, and during the first migration
+they also walk the source tree. For large stores, this startup work scales with the number and depth
+of entries even though CID content is not compared. Operators must still copy and verify the
+complete store, including a known-CID byte-for-byte retrieval, rather than treating startup as a
+backup verifier.
 
 ## Backing up
 
@@ -126,17 +132,21 @@ Example for a source installation:
 
 ```bash
 sudo systemctl stop ipfs-node
-sudo install -d -m 700 /srv/ipfs-node
-sudo install -d -m 700 /srv/ipfs-node/data
+sudo install -d -o ipfs-node -g ipfs-node -m 700 /srv/ipfs-node
+sudo install -d -o ipfs-node -g ipfs-node -m 700 /srv/ipfs-node/data
 sudo find /var/lib/ipfs-node/.adm-ipfs -type l -print
 # Resolve or remove every symlink before continuing.
 sudo rsync -aH /var/lib/ipfs-node/.adm-ipfs/ /srv/ipfs-node/data/
 sudo chown -R ipfs-node:ipfs-node /srv/ipfs-node/data
 sudo chmod -R u=rwX,go= /srv/ipfs-node/data
-# Remove inherited ACL entries when setfacl is available, then verify modes and ACLs.
-sudo setfacl -R -b /srv/ipfs-node/data 2>/dev/null || true
+# Remove inherited ACL entries and verify them when ACL tooling is installed.
+if command -v setfacl >/dev/null; then
+  sudo setfacl -R -b /srv/ipfs-node/data
+  sudo getfacl -R /srv/ipfs-node/data
+fi
+sudo -u ipfs-node test -x /srv/ipfs-node
+sudo -u ipfs-node test -w /srv/ipfs-node/data
 sudo find /srv/ipfs-node/data -perm /0077 -print
-sudo getfacl -R /srv/ipfs-node/data
 ```
 
 Then set:
@@ -156,6 +166,11 @@ peer-list changes if any were made. A target can change state through uploads, c
 incoming replicas, unpins, repairs, or health checkpoints; after any of those, copy the complete
 verified target state back as one unit before restarting the source. If the target cannot be
 trusted, describe the data loss rather than silently treating the old source as current.
+
+Before rolling back to software that predates `dataDir` support, restore the latest complete state
+into the `$HOME/<storeFolder>` layout that release opens. A retained legacy directory is not a
+rollback source after the migrated target has advanced; verify the Peer ID and a known CID before
+accepting traffic.
 
 ## Losing the datastore
 

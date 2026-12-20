@@ -79,6 +79,11 @@ checkpoint, repair evidence, lifecycle-registry records, and escaping links. It 
 every block, so independently verify a known CID before accepting traffic. Pin an immutable version
 tag rather than tracking `latest`, so a rollback is a matter of naming the previous tag.
 
+A tag-only rollback to a release that predates `dataDir` is not sufficient: that release ignores the
+new option and opens `$HOME/<storeFolder>`. Stop the node, restore the latest complete migrated
+state into the old layout, and verify Peer ID and content before starting the older tag. Keep the
+source and target inactive at the same time during the copy.
+
 With Compose, change the image reference and run `docker compose up -d`.
 
 ## The first start after an upgrade
@@ -135,8 +140,11 @@ In increasing order of disruption:
 - **Undo a release before collection runs.** A released file is unpinned but its blocks are still on
   disk. `POST /api/helia/pin/:cid` restores the pin and registers the file as confirmed again
 - **Roll back the software.** Check out the previous tag and rebuild, or run the previous immutable
-  container tag against the same volume. Downgrading is safe only when the persistent formats did
-  not change in the version being left; the release notes are the authority
+  container tag. If the older release predates `dataDir`, first restore the latest complete state
+  into the `$HOME/<storeFolder>` layout it opens; do not point that release at a stale retained
+  legacy copy. Verify the Peer ID and a known CID before traffic. Downgrading is also safe only when
+  the persistent formats did not otherwise change in the version being left; the release notes are
+  the authority
 - **Recover content already deleted.** Re-pin the CID with `POST /api/helia/pin/:cid` while a peer
   that still holds it is connected, and the DAG is pulled back over libp2p. Verify with
   `GET /api/file/:cid`

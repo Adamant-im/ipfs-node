@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { FsBlockstore } from 'blockstore-fs'
+import { NextToLast } from 'blockstore-fs/sharding'
 import { FsDatastore } from 'datastore-fs'
 import { Key } from 'interface-datastore'
 import { CID } from 'multiformats/cid'
@@ -190,6 +191,22 @@ describe('persistent data directory', () => {
     await assert.doesNotReject(
       prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy })
     )
+  })
+
+  it('rejects a valid block file outside its encoded shard', async () => {
+    const dataDir = join(directory, 'misplaced-block')
+    const blockstorePath = join(dataDir, 'blockstore')
+    const blockstore = new FsBlockstore(blockstorePath)
+    await blockstore.open()
+    await blockstore.put(PERSISTED_CID, PERSISTED_BYTES)
+    const encoded = new NextToLast().encode(PERSISTED_CID)
+    await rename(
+      join(blockstorePath, encoded.dir, encoded.file),
+      join(blockstorePath, encoded.file)
+    )
+    await blockstore.close()
+
+    await assert.rejects(prepareDataDirectory(dataDir), /outside its expected shard/)
   })
 
   it('reports fallback store-path files as controlled storage errors', async () => {

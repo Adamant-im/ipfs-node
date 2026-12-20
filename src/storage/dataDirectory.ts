@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import {
   access,
+  lstat,
   mkdir,
   opendir,
   readFile,
   realpath,
+  rename,
   stat,
   unlink,
   writeFile
@@ -51,6 +53,7 @@ const CHECKPOINT_KEY = new Key('/adm/health/checkpoint')
 const REPAIR_STATE_KEY = new Key('/adm/health/repair-cycle')
 const REGISTRY_DIRECTORY = join('adm', 'files')
 const BLOCK_SHARDING = new NextToLast()
+const MIGRATION_MARKER_FILE = '.ipfs-node-migration.json'
 
 /** A controlled failure while validating or preparing persistent storage. */
 export class DataDirectoryError extends Error {
@@ -229,33 +232,30 @@ async function inspectPersistentDirectory(
         if (entry.isDirectory()) {
           pending.push(entryPath)
         } else if (entry.isSymbolicLink()) {
-          const target = await realpath(entryPath)
-          const targetStats = await stat(entryPath)
-          if (selectedDirectory !== undefined && !isWithin(selectedDirectory, target)) {
-            throw new DataDirectoryError(
-              `Persistent store link "${entryPath}" resolves outside selected data directory ` +
-                `"${selectedDirectory}"`
-            )
-          }
-          if (legacyDirectory !== undefined && isSameOrWithin(legacyDirectory, target)) {
-            throw new DataDirectoryError(
-              `Persistent store link "${entryPath}" resolves into legacy data directory ` +
-                `"${legacyDirectory}"`
-            )
-          }
-          if (targetStats.isDirectory()) {
-            pending.push(entryPath)
-          }
+          throw new DataDirectoryError(
+            `Persistent store "${path}" contains symbolic link "${entryPath}"`
+          )
         } else if (entry.isFile()) {
           if (kind === 'datastore') {
             hasEntries ||= entry.name.endsWith('.data')
-          } else if (!hasEntries && entry.name.endsWith(BLOCK_SHARDING.extension)) {
+          } else if (entry.name.endsWith(BLOCK_SHARDING.extension)) {
+            let cid
             try {
-              BLOCK_SHARDING.decode(entry.name)
-              hasEntries = true
-            } catch {
-              // A foreign or temporary file is not a blockstore entry.
+              cid = BLOCK_SHARDING.decode(entry.name)
+            } catch (err) {
+              throw new DataDirectoryError(
+                `Blockstore file "${entryPath}" has an invalid name: ${errorMessage(err)}`
+              )
             }
+            const encoded = BLOCK_SHARDING.encode(cid)
+            const expected = join(encoded.dir, encoded.file)
+            const actual = relative(path, entryPath)
+            if (actual !== expected) {
+              throw new DataDirectoryError(
+                `Blockstore file "${entryPath}" is outside its expected shard "${expected}"`
+              )
+            }
+            hasEntries = true
           }
         }
       }
@@ -310,7 +310,14 @@ function datastoreFilePath(dataDirectory: string, key: Key): string {
 
 interface DatastoreRecord {
   exists: boolean
-  value?: unknown
+  bytes?: Uint8Array
+}
+
+interface MigrationMarker {
+  version: 1
+  sourceDirectory: string
+  targetDirectory: string
+  completedAt: number
 }
 
 function decodeJsonRecord(value: Uint8Array, path: string): unknown {
@@ -350,7 +357,10 @@ async function readOptionalCheckpoint(
 
   const path = datastoreFilePath(dataDirectory, CHECKPOINT_KEY)
   const parsed = parseCheckpointShape(decodeJsonRecord(value, path))
-  return { exists: true, value: parsed, checkpoint: parsed ?? undefined }
+  if (parsed === null) {
+    throw new DataDirectoryError(`Persistent checkpoint "${path}" is malformed`)
+  }
+  return { exists: true, bytes: value, checkpoint: parsed }
 }
 
 async function readOptionalRepairEvidence(
@@ -363,38 +373,197 @@ async function readOptionalRepairEvidence(
 
   const path = datastoreFilePath(dataDirectory, REPAIR_STATE_KEY)
   const parsed = parseEvidenceShape(decodeJsonRecord(value, path))
-  return { exists: true, value: parsed, evidence: parsed ?? undefined }
+  if (parsed === null) {
+    throw new DataDirectoryError(`Persistent repair-cycle evidence "${path}" is malformed`)
+  }
+  return { exists: true, bytes: value, evidence: parsed }
 }
 
 function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
   return Buffer.from(left).equals(Buffer.from(right))
 }
 
-async function registryRecordNames(dataDirectory: string): Promise<Set<string>> {
-  const path = join(dataDirectory, 'datastore', REGISTRY_DIRECTORY)
-  const records = new Set<string>()
-  let entries
+function markerPath(dataDirectory: string): string {
+  return join(dataDirectory, MIGRATION_MARKER_FILE)
+}
+
+async function readMigrationMarker(dataDirectory: string): Promise<MigrationMarker | null> {
+  const path = markerPath(dataDirectory)
+  let contents: Uint8Array
   try {
-    entries = await opendir(path)
+    const stats = await lstat(path)
+    if (!stats.isFile() || stats.isSymbolicLink()) {
+      throw new DataDirectoryError(`Migration marker "${path}" must be a regular file`)
+    }
+    contents = await readFile(path)
   } catch (err) {
+    if (err instanceof DataDirectoryError) {
+      throw err
+    }
     if (isMissing(err)) {
-      return records
+      return null
+    }
+    throw new DataDirectoryError(`Cannot read migration marker "${path}": ${errorMessage(err)}`)
+  }
+
+  const value = decodeJsonRecord(contents, path)
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    (value as Partial<MigrationMarker>).version !== 1 ||
+    typeof (value as Partial<MigrationMarker>).sourceDirectory !== 'string' ||
+    typeof (value as Partial<MigrationMarker>).targetDirectory !== 'string' ||
+    !isAbsolute((value as Partial<MigrationMarker>).sourceDirectory as string) ||
+    !isAbsolute((value as Partial<MigrationMarker>).targetDirectory as string) ||
+    !Number.isSafeInteger((value as Partial<MigrationMarker>).completedAt) ||
+    ((value as Partial<MigrationMarker>).completedAt as number) < 0
+  ) {
+    throw new DataDirectoryError(`Migration marker "${path}" is malformed`)
+  }
+
+  return value as MigrationMarker
+}
+
+async function writeMigrationMarker(dataDirectory: string, marker: MigrationMarker): Promise<void> {
+  const path = markerPath(dataDirectory)
+  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`
+
+  try {
+    await writeFile(temporaryPath, `${JSON.stringify(marker)}\n`, {
+      flag: 'wx',
+      mode: 0o600
+    })
+    await rename(temporaryPath, path)
+  } catch (err) {
+    try {
+      await unlink(temporaryPath)
+    } catch {
+      // The temporary file may not have been created.
     }
     throw new DataDirectoryError(
-      `Cannot inspect lifecycle registry "${path}": ${errorMessage(err)}`
+      `Cannot record successful migration in "${path}": ${errorMessage(err)}`
+    )
+  }
+}
+
+async function datastoreNamespaceRecords(
+  dataDirectory: string,
+  namespace: string
+): Promise<Map<string, Uint8Array>> {
+  const root = join(dataDirectory, 'datastore', namespace)
+  const records = new Map<string, Uint8Array>()
+  const pending = [root]
+  const visited = new Set<string>()
+
+  while (pending.length > 0) {
+    const current = pending.pop()
+    if (current === undefined) continue
+
+    let entries
+    try {
+      entries = await opendir(current)
+    } catch (err) {
+      if (isMissing(err) && current === root) {
+        return records
+      }
+      throw new DataDirectoryError(
+        `Cannot inspect datastore namespace "${current}": ${errorMessage(err)}`
+      )
+    }
+
+    const canonical = await realpath(current)
+    if (visited.has(canonical)) continue
+    visited.add(canonical)
+
+    try {
+      for await (const entry of entries) {
+        const entryPath = join(entry.parentPath, entry.name)
+        if (entry.isDirectory()) {
+          pending.push(entryPath)
+        } else if (entry.isSymbolicLink()) {
+          throw new DataDirectoryError(
+            `Datastore namespace "${root}" contains symbolic link "${entryPath}"`
+          )
+        } else if (entry.isFile() && entry.name.endsWith('.data')) {
+          records.set(relative(root, entryPath), await readFile(entryPath))
+        }
+      }
+    } catch (err) {
+      throw new DataDirectoryError(
+        `Cannot read datastore namespace "${current}": ${errorMessage(err)}`
+      )
+    }
+  }
+
+  return records
+}
+
+async function assertMatchingNamespace(
+  sourceDirectory: string,
+  targetDirectory: string,
+  namespace: string
+): Promise<void> {
+  const [source, target] = await Promise.all([
+    datastoreNamespaceRecords(sourceDirectory, namespace),
+    datastoreNamespaceRecords(targetDirectory, namespace)
+  ])
+  const missing = [...source].filter(
+    ([name, value]) => !target.has(name) || !equalBytes(target.get(name)!, value)
+  )
+  const extra = [...target.keys()].filter((name) => !source.has(name))
+
+  if (missing.length > 0 || extra.length > 0) {
+    throw new DataDirectoryError(
+      `Data directory "${targetDirectory}" does not match legacy datastore ` +
+        `namespace "${namespace}" (${missing.length} missing or changed, ${extra.length} extra). ` +
+        'Copy the complete datastore before startup.'
+    )
+  }
+}
+
+async function assertSelectedOperationalState(
+  dataDirectory: string,
+  membershipVersion?: string,
+  repairPolicy?: string
+): Promise<void> {
+  const now = Date.now()
+  const [checkpointRecord, repairRecord] = await Promise.all([
+    readOptionalCheckpoint(dataDirectory),
+    readOptionalRepairEvidence(dataDirectory)
+  ])
+  const checkpoint = checkpointRecord.checkpoint
+  const repair = repairRecord.evidence
+
+  if (
+    checkpoint !== undefined &&
+    checkpoint.membershipVersion === membershipVersion &&
+    checkpointAheadOfClock(checkpoint, now)
+  ) {
+    throw new DataDirectoryError(
+      `Selected health checkpoint in "${dataDirectory}" is ahead of the local clock by more ` +
+        'than the tolerated window. Correct the clock before startup.'
     )
   }
 
-  try {
-    for await (const entry of entries) {
-      if (entry.isFile() && entry.name.endsWith('.data')) {
-        records.add(entry.name)
-      }
-    }
-  } catch (err) {
-    throw new DataDirectoryError(`Cannot read lifecycle registry "${path}": ${errorMessage(err)}`)
+  if (
+    repair !== undefined &&
+    repair.membershipVersion === membershipVersion &&
+    repair.policyVersion === repairPolicy &&
+    (repair.startedAt > now || (repair.lastCompletedAt !== null && repair.lastCompletedAt > now))
+  ) {
+    throw new DataDirectoryError(
+      `Selected repair-cycle evidence in "${dataDirectory}" is ahead of the local clock. ` +
+        'Correct the clock before startup.'
+    )
   }
-  return records
+}
+
+function migrationMatches(
+  marker: MigrationMarker | null,
+  sourceDirectory: string,
+  targetDirectory: string
+): boolean {
+  return marker?.sourceDirectory === sourceDirectory && marker.targetDirectory === targetDirectory
 }
 
 async function assertMigrationIntegrity(
@@ -441,49 +610,36 @@ async function assertMigrationIntegrity(
   ])
   const legacyCheckpoint = legacyCheckpointRecord.checkpoint
   const targetCheckpoint = targetCheckpointRecord.checkpoint
-
-  if (legacyCheckpoint !== undefined && checkpointAheadOfClock(legacyCheckpoint, now)) {
+  if (legacyCheckpoint === undefined || legacyCheckpoint.membershipVersion === membershipVersion) {
+    assertMatchingOptionalRecord(
+      legacyCheckpointRecord,
+      targetCheckpointRecord,
+      targetDirectory,
+      '/adm/health/checkpoint'
+    )
+  }
+  if (
+    legacyCheckpoint !== undefined &&
+    legacyCheckpoint.membershipVersion === membershipVersion &&
+    checkpointAheadOfClock(legacyCheckpoint, now)
+  ) {
     throw new DataDirectoryError(
       `Legacy health checkpoint is ahead of the local clock by more than the tolerated window. ` +
         'Correct the clock before migrating persistent state.'
     )
   }
-  if (targetCheckpoint !== undefined && checkpointAheadOfClock(targetCheckpoint, now)) {
+  if (
+    targetCheckpoint !== undefined &&
+    targetCheckpoint.membershipVersion === membershipVersion &&
+    checkpointAheadOfClock(targetCheckpoint, now)
+  ) {
     throw new DataDirectoryError(
       `Target health checkpoint is ahead of the local clock by more than the tolerated window. ` +
         'Correct the clock before opening the migrated store.'
     )
   }
 
-  let targetIsAuthoritative = false
-  if (
-    membershipVersion !== undefined &&
-    legacyCheckpoint?.membershipVersion === membershipVersion
-  ) {
-    if (
-      targetCheckpoint === undefined ||
-      targetCheckpoint.membershipVersion !== membershipVersion ||
-      targetCheckpoint.height < legacyCheckpoint.height ||
-      targetCheckpoint.completedAt < legacyCheckpoint.completedAt
-    ) {
-      throw new DataDirectoryError(
-        `Data directory "${targetDirectory}" does not preserve the legacy health checkpoint ` +
-          `for membership ${membershipVersion}. Copy the complete datastore, including ` +
-          '/adm/health/checkpoint, and retry.'
-      )
-    }
-    targetIsAuthoritative = targetCheckpoint.completedAt > legacyCheckpoint.completedAt
-  } else if (
-    membershipVersion !== undefined &&
-    legacyCheckpoint !== undefined &&
-    targetCheckpoint !== undefined &&
-    targetCheckpoint.membershipVersion === membershipVersion &&
-    targetCheckpoint.completedAt > legacyCheckpoint.completedAt
-  ) {
-    targetIsAuthoritative = true
-  }
-
-  if (legacy.blockstore.hasEntries && !target.blockstore.hasEntries && !targetIsAuthoritative) {
+  if (legacy.blockstore.hasEntries && !target.blockstore.hasEntries) {
     throw new DataDirectoryError(
       `Data directory "${targetDirectory}" has no copied blockstore content while legacy ` +
         `directory "${legacyDirectory}" is populated. Copy the complete legacy directory and retry.`
@@ -497,86 +653,64 @@ async function assertMigrationIntegrity(
     ])
     const legacyRepair = legacyRepairRecord.evidence
     const targetRepair = targetRepairRecord.evidence
-
-    if (legacyRepairRecord.exists && legacyRepair === undefined) {
-      throw new DataDirectoryError(
-        `Legacy repair-cycle evidence is unreadable or malformed in "${legacyDirectory}". ` +
-          'Repair it before migrating persistent state.'
+    if (
+      legacyRepair === undefined ||
+      (legacyRepair.membershipVersion === membershipVersion &&
+        legacyRepair.policyVersion === repairPolicy)
+    ) {
+      assertMatchingOptionalRecord(
+        legacyRepairRecord,
+        targetRepairRecord,
+        targetDirectory,
+        '/adm/health/repair-cycle'
       )
     }
     if (
-      legacyRepair?.membershipVersion === membershipVersion &&
-      legacyRepair.policyVersion === repairPolicy
+      legacyRepair !== undefined &&
+      legacyRepair.membershipVersion === membershipVersion &&
+      legacyRepair.policyVersion === repairPolicy &&
+      (legacyRepair.startedAt > now ||
+        (legacyRepair.lastCompletedAt !== null && legacyRepair.lastCompletedAt > now))
     ) {
-      if (
-        legacyRepair.startedAt > now ||
-        (legacyRepair.lastCompletedAt !== null && legacyRepair.lastCompletedAt > now)
-      ) {
-        throw new DataDirectoryError(
-          `Legacy repair-cycle evidence is ahead of the local clock in "${legacyDirectory}". ` +
-            'Correct the clock before migrating persistent state.'
-        )
-      }
-      if (targetRepairRecord.exists && targetRepair === undefined) {
-        throw new DataDirectoryError(
-          `Target repair-cycle evidence is malformed in "${targetDirectory}". ` +
-            'Restore the complete datastore before startup.'
-        )
-      }
-      if (
-        targetRepair === undefined ||
-        targetRepair.membershipVersion !== membershipVersion ||
-        targetRepair.policyVersion !== repairPolicy
-      ) {
-        throw new DataDirectoryError(
-          `Data directory "${targetDirectory}" is missing matching repair-cycle evidence. ` +
-            'Copy /adm/health/repair-cycle with the complete datastore.'
-        )
-      }
-      if (
-        targetRepair.startedAt > now ||
-        (targetRepair.lastCompletedAt !== null && targetRepair.lastCompletedAt > now)
-      ) {
-        throw new DataDirectoryError(
-          `Target repair-cycle evidence is ahead of the local clock in "${targetDirectory}". ` +
-            'Correct the clock before opening the migrated store.'
-        )
-      }
-
-      const targetCompletion = targetRepair.lastCompletedAt ?? Number.NEGATIVE_INFINITY
-      const legacyCompletion = legacyRepair.lastCompletedAt ?? Number.NEGATIVE_INFINITY
-      if (targetCompletion < legacyCompletion) {
-        throw new DataDirectoryError(
-          `Data directory "${targetDirectory}" predates the legacy repair-cycle result. ` +
-            'Copy the latest complete datastore or invalidate it and run a fresh repair cycle.'
-        )
-      }
-      if (
-        targetCompletion === legacyCompletion &&
-        (targetRepair.lastCompletedSuccessfully !== legacyRepair.lastCompletedSuccessfully ||
-          targetRepair.lastCompletedBacklog !== legacyRepair.lastCompletedBacklog ||
-          targetRepair.lastCompletedExamined !== legacyRepair.lastCompletedExamined ||
-          targetRepair.lastCompletedStillMissing !== legacyRepair.lastCompletedStillMissing ||
-          targetRepair.lastCompletedUnrecoverable !== legacyRepair.lastCompletedUnrecoverable)
-      ) {
-        throw new DataDirectoryError(
-          `Data directory "${targetDirectory}" does not match the legacy repair-cycle result. ` +
-            'Copy the complete datastore before startup.'
-        )
-      }
+      throw new DataDirectoryError(
+        `Legacy repair-cycle evidence is ahead of the local clock in "${legacyDirectory}". ` +
+          'Correct the clock before migrating persistent state.'
+      )
+    }
+    if (
+      targetRepair !== undefined &&
+      targetRepair.membershipVersion === membershipVersion &&
+      targetRepair.policyVersion === repairPolicy &&
+      (targetRepair.startedAt > now ||
+        (targetRepair.lastCompletedAt !== null && targetRepair.lastCompletedAt > now))
+    ) {
+      throw new DataDirectoryError(
+        `Target repair-cycle evidence is ahead of the local clock in "${targetDirectory}". ` +
+          'Correct the clock before opening the migrated store.'
+      )
     }
   }
 
-  const [legacyRegistry, targetRegistry] = await Promise.all([
-    registryRecordNames(legacyDirectory),
-    registryRecordNames(targetDirectory)
-  ])
-  const missingRegistryRecords = [...legacyRegistry].filter((name) => !targetRegistry.has(name))
-  if (missingRegistryRecords.length > 0 && !targetIsAuthoritative) {
+  for (const namespace of [REGISTRY_DIRECTORY, join('adm', 'pin-intent'), 'pin', 'pinned-block']) {
+    await assertMatchingNamespace(legacyDirectory, targetDirectory, namespace)
+  }
+}
+
+function assertMatchingOptionalRecord(
+  source: DatastoreRecord,
+  target: DatastoreRecord,
+  targetDirectory: string,
+  label: string
+): void {
+  if (
+    source.exists !== target.exists ||
+    (source.bytes !== undefined &&
+      target.bytes !== undefined &&
+      !equalBytes(source.bytes, target.bytes))
+  ) {
     throw new DataDirectoryError(
-      `Data directory "${targetDirectory}" is missing ${missingRegistryRecords.length} lifecycle ` +
-        `registry record(s) from "${legacyDirectory}". Copy /adm/files before startup so ` +
-        'temporary uploads keep their state.'
+      `Data directory "${targetDirectory}" does not preserve legacy record "${label}". ` +
+        'Copy the complete datastore before startup.'
     )
   }
 }
@@ -656,6 +790,22 @@ export async function prepareDataDirectory(
   const selectedPath = options.explicit
     ? normalizeDataDirectory(dataDirectory)
     : resolve(dataDirectory)
+  const legacyPath =
+    options.explicit && options.legacyDirectory !== undefined
+      ? resolve(options.legacyDirectory)
+      : undefined
+
+  if (
+    legacyPath !== undefined &&
+    legacyPath !== selectedPath &&
+    isWithin(legacyPath, selectedPath)
+  ) {
+    throw new DataDirectoryError(
+      `Data directory "${selectedPath}" is inside legacy directory "${legacyPath}". ` +
+        'Use the exact legacy path or choose a separate target outside it.'
+    )
+  }
+
   await ensureDirectory(selectedPath)
 
   let canonicalDirectory: string
@@ -672,8 +822,8 @@ export async function prepareDataDirectory(
   }
 
   let sameAsLegacy = false
-  if (options.explicit && options.legacyDirectory !== undefined) {
-    const legacyPath = resolve(options.legacyDirectory)
+  let migrationToRecord: { sourceDirectory: string; targetDirectory: string } | undefined
+  if (legacyPath !== undefined) {
     let canonicalLegacy: string | undefined
     try {
       canonicalLegacy = await realpath(legacyPath)
@@ -688,6 +838,16 @@ export async function prepareDataDirectory(
     const sameLexicalPath = legacyPath === selectedPath
     if (
       canonicalLegacy !== undefined &&
+      !sameLexicalPath &&
+      isWithin(canonicalLegacy, canonicalDirectory)
+    ) {
+      throw new DataDirectoryError(
+        `Data directory "${selectedPath}" resolves below legacy directory "${legacyPath}". ` +
+          'Use the exact legacy path or choose a separate target outside it.'
+      )
+    }
+    if (
+      canonicalLegacy !== undefined &&
       canonicalLegacy === canonicalDirectory &&
       !sameLexicalPath
     ) {
@@ -699,33 +859,44 @@ export async function prepareDataDirectory(
     sameAsLegacy =
       canonicalLegacy !== undefined && canonicalLegacy === canonicalDirectory && sameLexicalPath
 
-    const [targetStore, legacyStore] = await Promise.all([
-      inspectPersistentStore(
-        selectedPath,
-        canonicalDirectory,
-        sameAsLegacy ? undefined : canonicalLegacy,
-        !sameAsLegacy && canonicalLegacy !== undefined
-      ),
-      canonicalLegacy === undefined || sameAsLegacy
-        ? {
-            blockstore: { isDirectory: false, hasEntries: false },
-            datastore: { isDirectory: false, hasEntries: false }
-          }
-        : inspectPersistentStore(legacyPath, undefined, undefined, true)
-    ])
-
+    const targetStore = await inspectPersistentStore(
+      selectedPath,
+      canonicalDirectory,
+      sameAsLegacy ? undefined : canonicalLegacy,
+      true
+    )
     if (canonicalLegacy !== undefined && !sameAsLegacy) {
-      await assertMigrationIntegrity(
-        selectedPath,
-        legacyPath,
-        targetStore,
-        legacyStore,
-        options.membershipVersion,
-        options.repairPolicyVersion
-      )
+      const marker = await readMigrationMarker(selectedPath)
+      const completed = migrationMatches(marker, canonicalLegacy, canonicalDirectory)
+
+      if (!completed) {
+        const legacyStore = await inspectPersistentStore(legacyPath, undefined, undefined, true)
+        await assertMigrationIntegrity(
+          selectedPath,
+          legacyPath,
+          targetStore,
+          legacyStore,
+          options.membershipVersion,
+          options.repairPolicyVersion
+        )
+        migrationToRecord = {
+          sourceDirectory: canonicalLegacy,
+          targetDirectory: canonicalDirectory
+        }
+      }
     }
+  } else if (options.explicit) {
+    await inspectPersistentStore(selectedPath, canonicalDirectory, undefined, true)
   } else {
-    await inspectPersistentStore(selectedPath, options.explicit ? canonicalDirectory : undefined)
+    await inspectPersistentStore(selectedPath)
+  }
+
+  if (options.explicit) {
+    await assertSelectedOperationalState(
+      selectedPath,
+      options.membershipVersion,
+      options.repairPolicyVersion
+    )
   }
 
   await ensureStoreDirectories(selectedPath)
@@ -737,4 +908,12 @@ export async function prepareDataDirectory(
     verifyWritable(join(selectedPath, 'blockstore')),
     verifyWritable(join(selectedPath, 'datastore'))
   ])
+
+  if (migrationToRecord !== undefined) {
+    await writeMigrationMarker(selectedPath, {
+      version: 1,
+      ...migrationToRecord,
+      completedAt: Date.now()
+    })
+  }
 }

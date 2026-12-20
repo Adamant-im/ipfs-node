@@ -97,7 +97,7 @@ Notes on the less obvious entries:
   without surrounding whitespace or control characters, and the complete persistent state lives
   under that path instead.
 - The startup check creates absent directories with owner-only permissions, rejects non-directory
-  paths and escaping store links, and verifies read/write access before Helia starts. For migration,
+  paths and symbolic links below the stores, and verifies read/write access before Helia starts. For migration,
   the initial copy must have at least one actual block when the source has blocks, and it requires
   the same peer key plus non-regressing current-membership checkpoint, repair, and registry state.
   It is not a full comparison of every block. Copy and independently verify the complete legacy
