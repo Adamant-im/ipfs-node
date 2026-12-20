@@ -5,6 +5,9 @@
  * importing a module that starts a Helia node and opens the datastore.
  */
 
+import { createHash } from 'node:crypto'
+import type { PlacementTier } from './placement.js'
+
 export interface RepairCycleEvidence {
   membershipVersion: string
   policyVersion: string
@@ -32,23 +35,13 @@ function isCount(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0
 }
 
-/**
- * Accept only repair evidence this node could have written.
- *
- * A negative counter or a completion stamped ahead of the clock is not merely
- * malformed: `evaluateHealth` measures repair freshness from `lastCompletedAt`,
- * so a future timestamp would read as permanently fresh and let a node with an
- * unverified registry advertise itself as ready.
- *
- * @param value raw value decoded from the datastore, of any shape
- * @param now current time, used to reject state from ahead of the clock
- * @returns the evidence, or `null` when it cannot be trusted
- */
-export function parseEvidence(value: unknown, now: number): RepairCycleEvidence | null {
-  // `JSON.parse` legally returns `null` and scalars, and a cast does not change
-  // that at runtime. Reading a field off one would throw out of `loadEvidence`,
-  // whose caller is awaited during startup, so an untrusted payload would stop
-  // the node from starting instead of falling back to an empty cycle.
+/** Stable digest for the placement policy persisted with repair evidence. */
+export function repairPolicyVersion(placement: readonly PlacementTier[]): string {
+  return createHash('sha256').update(JSON.stringify(placement)).digest('hex')
+}
+
+/** Validate repair-evidence shape without applying a host-clock comparison. */
+export function parseEvidenceShape(value: unknown): RepairCycleEvidence | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return null
   }
@@ -59,7 +52,6 @@ export function parseEvidence(value: unknown, now: number): RepairCycleEvidence 
     typeof parsed.policyVersion === 'string' &&
     (parsed.cursor === undefined || typeof parsed.cursor === 'string') &&
     isCount(parsed.startedAt) &&
-    parsed.startedAt <= now &&
     (parsed.examined === undefined || isCount(parsed.examined)) &&
     (parsed.superseded === undefined || typeof parsed.superseded === 'boolean') &&
     isCount(parsed.checked) &&
@@ -67,8 +59,7 @@ export function parseEvidence(value: unknown, now: number): RepairCycleEvidence 
     isCount(parsed.repaired) &&
     isCount(parsed.stillMissing) &&
     isCount(parsed.unrecoverable) &&
-    (parsed.lastCompletedAt === null ||
-      (isCount(parsed.lastCompletedAt) && parsed.lastCompletedAt <= now)) &&
+    (parsed.lastCompletedAt === null || isCount(parsed.lastCompletedAt)) &&
     typeof parsed.lastCompletedSuccessfully === 'boolean' &&
     isCount(parsed.lastCompletedBacklog) &&
     (parsed.consecutiveUnsuccessfulCycles === undefined ||
@@ -77,8 +68,6 @@ export function parseEvidence(value: unknown, now: number): RepairCycleEvidence 
     (parsed.lastCompletedStillMissing === undefined || isCount(parsed.lastCompletedStillMissing)) &&
     (parsed.lastCompletedUnrecoverable === undefined ||
       isCount(parsed.lastCompletedUnrecoverable)) &&
-    // A cycle cannot have checked more records than it visited, and cannot
-    // report a clean completion while carrying a backlog.
     parsed.checked <= (parsed.examined ?? parsed.checked) &&
     (!parsed.lastCompletedSuccessfully || parsed.lastCompletedBacklog === 0)
 
@@ -104,4 +93,28 @@ export function parseEvidence(value: unknown, now: number): RepairCycleEvidence 
     examined: parsed.examined ?? parsed.checked,
     superseded: parsed.superseded ?? false
   } as RepairCycleEvidence
+}
+
+/**
+ * Accept only repair evidence this node could have written.
+ *
+ * A negative counter or a completion stamped ahead of the clock is not merely
+ * malformed: `evaluateHealth` measures repair freshness from `lastCompletedAt`,
+ * so a future timestamp would read as permanently fresh and let a node with an
+ * unverified registry advertise itself as ready.
+ *
+ * @param value raw value decoded from the datastore, of any shape
+ * @param now current time, used to reject state from ahead of the clock
+ * @returns the evidence, or `null` when it cannot be trusted
+ */
+export function parseEvidence(value: unknown, now: number): RepairCycleEvidence | null {
+  const evidence = parseEvidenceShape(value)
+  if (
+    evidence === null ||
+    evidence.startedAt > now ||
+    (evidence.lastCompletedAt !== null && evidence.lastCompletedAt > now)
+  ) {
+    return null
+  }
+  return evidence
 }

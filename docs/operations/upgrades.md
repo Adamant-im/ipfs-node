@@ -73,9 +73,11 @@ docker run -d --name ipfs-node ... ghcr.io/adamant-im/ipfs-node:<version>
 Keep the same `/data` volume and the same mounted configuration file. The container is replaceable;
 the volume is the node. In particular, do not switch an existing container from the legacy
 `/data/.adm-ipfs` layout to the new example's `dataDir: '/data'` by replacing only the config.
-Copy the complete store first; startup verifies blockstore content, the peer key, and the current
-membership checkpoint before allowing the migration. Pin an immutable version tag rather than
-tracking `latest`, so a rollback is a matter of naming the previous tag.
+Copy the complete store first. During the initial migration, startup refuses an empty target
+blockstore when the source has an actual block, and checks the peer key, current-membership
+checkpoint, repair evidence, lifecycle-registry records, and escaping links. It does not compare
+every block, so independently verify a known CID before accepting traffic. Pin an immutable version
+tag rather than tracking `latest`, so a rollback is a matter of naming the previous tag.
 
 With Compose, change the image reference and run `docker compose up -d`.
 

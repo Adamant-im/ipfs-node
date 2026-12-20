@@ -40,12 +40,16 @@ paths, refuses store links that escape the selected directory or return to the l
 verifies that the process can open and write them before Helia starts. It does not silently chmod an
 existing operator-managed directory or mount.
 
-If a populated legacy directory is still present, startup refuses an explicit `dataDir` that does
-not retain all legacy blockstore entries. When the legacy store has a peer key, the target must have
-the same key; when a valid checkpoint exists for the current membership, the target must contain an
-equal or newer checkpoint for that membership. This catches common partial-copy and identity-reset
-failures, but it is not a byte-for-byte backup verifier. Operators must still confirm the path,
-content, and permissions before starting.
+If a populated legacy directory is still present, startup applies bounded migration checks. During
+the initial copy, a target cannot have an empty blockstore when the legacy blockstore contains an
+actual block, and empty shard directories do not count as blocks. When the legacy store has a peer
+key, the target must have the same key. A valid checkpoint for the current membership must have a
+matching, non-regressing target checkpoint; matching repair evidence and lifecycle-registry records
+are also checked. A target checkpoint newer than the source marks the destination as already
+operated, so mutable garbage-collection and lifecycle state may differ on later starts. Repair
+evidence still cannot regress. These checks do not enumerate every legacy block or compare file
+contents. Operators must still copy and verify the complete store, including a known-CID
+byte-for-byte retrieval, rather than treating startup as a backup verifier.
 
 ## Backing up
 
@@ -102,11 +106,12 @@ Use this procedure when changing `HOME`, moving to another host, or enabling an 
 Run only one node against one copy of the store.
 
 1. Stop the node and confirm that no process is still writing the source.
-2. Create the target directory with mode `0700` and give the destination process user ownership.
+2. Create a private staging parent and target directory with mode `0700`, and give the destination
+   process user ownership. Do not copy into a path that other local users can traverse.
 3. Confirm that `blockstore/`, `datastore/`, and their contents are not links into the source or
-   another directory. Copy the whole effective directory, preserving ownership and access modes.
-   Copy the directory contents, not a new wrapper directory, so `blockstore/` and `datastore/` are
-   direct children of the target.
+   another directory. Copy the whole effective directory under the private parent. Copy the
+   directory contents, not a new wrapper directory, so `blockstore/` and `datastore/` are direct
+   children of the target.
 4. Compare the source and target before starting. Both must contain the blockstore and datastore,
    and the datastore must retain the peer key and all operational state.
 5. Add an absolute `dataDir: '/path/to/target'` to the configuration, or otherwise reproduce the
@@ -121,11 +126,17 @@ Example for a source installation:
 
 ```bash
 sudo systemctl stop ipfs-node
-sudo mkdir -m 700 -p /srv/ipfs-node/data
+sudo install -d -m 700 /srv/ipfs-node
+sudo install -d -m 700 /srv/ipfs-node/data
 sudo find /var/lib/ipfs-node/.adm-ipfs -type l -print
 # Resolve or remove every symlink before continuing.
-sudo rsync -aHAX /var/lib/ipfs-node/.adm-ipfs/ /srv/ipfs-node/data/
+sudo rsync -aH /var/lib/ipfs-node/.adm-ipfs/ /srv/ipfs-node/data/
 sudo chown -R ipfs-node:ipfs-node /srv/ipfs-node/data
+sudo chmod -R u=rwX,go= /srv/ipfs-node/data
+# Remove inherited ACL entries when setfacl is available, then verify modes and ACLs.
+sudo setfacl -R -b /srv/ipfs-node/data 2>/dev/null || true
+sudo find /srv/ipfs-node/data -perm /0077 -print
+sudo getfacl -R /srv/ipfs-node/data
 ```
 
 Then set:

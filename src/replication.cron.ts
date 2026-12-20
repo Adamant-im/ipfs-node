@@ -5,10 +5,13 @@ import { repairReplication, type RepairReport } from './storage/service.js'
 import { logger } from './utils/logger.js'
 import { datastore } from './store.js'
 import { Key } from 'interface-datastore'
-import { createHash } from 'node:crypto'
 import { membershipVersion } from './health/membership.js'
 import { RepairCycleDriver, type RepairTrigger } from './storage/repairCycleDriver.js'
-import { parseEvidence, type RepairCycleEvidence } from './storage/repairEvidence.js'
+import {
+  parseEvidence,
+  repairPolicyVersion,
+  type RepairCycleEvidence
+} from './storage/repairEvidence.js'
 
 let running = false
 let lastReport: RepairReport | null = null
@@ -19,7 +22,7 @@ const decoder = new TextDecoder()
 let evidence: RepairCycleEvidence | null = null
 
 function currentPolicyVersion(): string {
-  return createHash('sha256').update(JSON.stringify(config.replication.placement)).digest('hex')
+  return repairPolicyVersion(config.replication.placement)
 }
 
 function emptyEvidence(now = Date.now()): RepairCycleEvidence {

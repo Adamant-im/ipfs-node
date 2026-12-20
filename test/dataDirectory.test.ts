@@ -103,7 +103,7 @@ describe('persistent data directory', () => {
     const explicit = join(directory, 'empty-explicit')
     await mkdir(join(legacy, 'blockstore'), { recursive: true })
     await mkdir(join(legacy, 'datastore'), { recursive: true })
-    await writeFile(join(legacy, 'datastore', 'peer-key'), 'state')
+    await writeFile(join(legacy, 'datastore', 'peer-key.data'), 'state')
 
     await assert.rejects(
       prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy }),
@@ -117,7 +117,7 @@ describe('persistent data directory', () => {
     for (const path of [legacy, explicit]) {
       await mkdir(join(path, 'blockstore'), { recursive: true })
       await mkdir(join(path, 'datastore'), { recursive: true })
-      await writeFile(join(path, 'datastore', 'peer-key'), 'state')
+      await writeFile(join(path, 'datastore', 'peer-key.data'), 'state')
     }
 
     await assert.doesNotReject(
@@ -131,9 +131,12 @@ describe('persistent data directory', () => {
     for (const path of [legacy, explicit]) {
       await mkdir(join(path, 'blockstore'), { recursive: true })
       await mkdir(join(path, 'datastore'), { recursive: true })
-      await writeFile(join(path, 'datastore', 'peer-key'), 'state')
+      await writeFile(join(path, 'datastore', 'peer-key.data'), 'state')
     }
-    await writeFile(join(legacy, 'blockstore', 'cid-block'), 'content')
+    const legacyBlockstore = new FsBlockstore(join(legacy, 'blockstore'))
+    await legacyBlockstore.open()
+    await legacyBlockstore.put(PERSISTED_CID, PERSISTED_BYTES)
+    await legacyBlockstore.close()
 
     await assert.rejects(
       prepareDataDirectory(explicit, {
@@ -145,6 +148,64 @@ describe('persistent data directory', () => {
     )
   })
 
+  it('uses a bounded non-empty blockstore migration check', async () => {
+    const legacy = join(directory, 'partial-blocks-legacy')
+    const explicit = join(directory, 'partial-blocks-explicit')
+    const source = new FsBlockstore(join(legacy, 'blockstore'))
+    const target = new FsBlockstore(join(explicit, 'blockstore'))
+    await mkdir(join(legacy, 'datastore'), { recursive: true })
+    await mkdir(join(explicit, 'datastore'), { recursive: true })
+    await writeFile(join(legacy, 'datastore', 'peer-key.data'), 'state')
+    await writeFile(join(explicit, 'datastore', 'peer-key.data'), 'state')
+    await source.open()
+    await target.open()
+    await source.put(PERSISTED_CID, PERSISTED_BYTES)
+    await source.put(
+      CID.parse('bafkreihfzyt2g6pbd4rhk67deek7xh33xams74spn72eqq5qhx2ypphvii'),
+      new Uint8Array([4, 5, 6])
+    )
+    await target.put(PERSISTED_CID, PERSISTED_BYTES)
+    await source.close()
+    await target.close()
+
+    await assert.doesNotReject(
+      prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy })
+    )
+  })
+
+  it('ignores empty shard directories after the last block is deleted', async () => {
+    const legacy = join(directory, 'empty-shards-legacy')
+    const explicit = join(directory, 'empty-shards-explicit')
+    for (const path of [legacy, explicit]) {
+      await mkdir(join(path, 'blockstore'), { recursive: true })
+      await mkdir(join(path, 'datastore'), { recursive: true })
+      await writeFile(join(path, 'datastore', 'peer-key.data'), 'state')
+    }
+    const legacyBlockstore = new FsBlockstore(join(legacy, 'blockstore'))
+    await legacyBlockstore.open()
+    await legacyBlockstore.put(PERSISTED_CID, PERSISTED_BYTES)
+    await legacyBlockstore.delete(PERSISTED_CID)
+    await legacyBlockstore.close()
+
+    await assert.doesNotReject(
+      prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy })
+    )
+  })
+
+  it('reports fallback store-path files as controlled storage errors', async () => {
+    const dataDir = join(directory, 'invalid-fallback')
+    await mkdir(dataDir, { recursive: true })
+    await writeFile(join(dataDir, 'blockstore'), 'not a directory')
+    await mkdir(join(dataDir, 'datastore'), { recursive: true })
+
+    await assert.rejects(
+      prepareDataDirectory(dataDir, { explicit: false }),
+      (err: unknown) =>
+        err instanceof DataDirectoryError &&
+        /Persistent store[\s\S]*must be a directory/.test(err.message)
+    )
+  })
+
   it('refuses a target store that links back into legacy state', async () => {
     const legacy = join(directory, 'linked-legacy')
     const explicit = join(directory, 'linked-explicit')
@@ -152,7 +213,7 @@ describe('persistent data directory', () => {
     await mkdir(join(legacy, 'datastore'), { recursive: true })
     await mkdir(explicit, { recursive: true })
     await mkdir(join(explicit, 'blockstore'), { recursive: true })
-    await writeFile(join(legacy, 'datastore', 'peer-key'), 'state')
+    await writeFile(join(legacy, 'datastore', 'peer-key.data'), 'state')
     await symlink(join(legacy, 'datastore'), join(explicit, 'datastore'), 'dir')
 
     await assert.rejects(
@@ -163,6 +224,23 @@ describe('persistent data directory', () => {
       (err: unknown) =>
         err instanceof DataDirectoryError &&
         /resolves (?:outside selected|into legacy) data directory/.test(err.message)
+    )
+  })
+
+  it('rejects an alias of the legacy root while allowing its exact path', async () => {
+    const home = join(directory, 'alias-home')
+    const legacy = join(home, '.adm-ipfs')
+    const alias = join(directory, 'legacy-alias')
+    await mkdir(join(legacy, 'blockstore'), { recursive: true })
+    await mkdir(join(legacy, 'datastore'), { recursive: true })
+    await symlink(legacy, alias, 'dir')
+
+    await assert.doesNotReject(
+      prepareDataDirectory(legacy, { explicit: true, legacyDirectory: legacy })
+    )
+    await assert.rejects(
+      prepareDataDirectory(alias, { explicit: true, legacyDirectory: legacy }),
+      /resolves to the legacy directory/
     )
   })
 

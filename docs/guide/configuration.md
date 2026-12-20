@@ -98,9 +98,10 @@ Notes on the less obvious entries:
   under that path instead.
 - The startup check creates absent directories with owner-only permissions, rejects non-directory
   paths and escaping store links, and verifies read/write access before Helia starts. For migration,
-  it refuses a target with missing content, a missing or different peer key, or an older or missing
-  checkpoint for the current membership. Copy the complete legacy directory before changing
-  `dataDir`; see [Persistence](/operations/persistence).
+  the initial copy must have at least one actual block when the source has blocks, and it requires
+  the same peer key plus non-regressing current-membership checkpoint, repair, and registry state.
+  It is not a full comparison of every block. Copy and independently verify the complete legacy
+  directory before changing `dataDir`; see [Persistence](/operations/persistence).
 - `nodes` is more than a peer list. The same multiaddrs form the libp2p connection-manager allow
   list, and durable replication and health attestations are accepted only from those peers. Listing
   the node itself is harmless: its own peer id is filtered out before dialling, which lets every

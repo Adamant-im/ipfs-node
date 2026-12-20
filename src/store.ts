@@ -4,6 +4,7 @@ import { homedir } from 'os'
 import { join } from 'path'
 import { config } from './config.js'
 import { membershipVersion } from './health/membership.js'
+import { repairPolicyVersion } from './storage/repairEvidence.js'
 import { prepareDataDirectory, resolveDataDirectory } from './storage/dataDirectory.js'
 import { logger } from './utils/logger.js'
 
@@ -15,6 +16,7 @@ interface PersistentStoreSettings {
 interface PersistentStoreOptions {
   homeDirectory?: string
   membershipVersion?: string
+  repairPolicyVersion?: string
 }
 
 export interface PersistentStores {
@@ -61,7 +63,8 @@ export function createPersistentStores(
       await prepareDataDirectory(dataDirectoryPath, {
         explicit: settings.dataDir !== undefined,
         legacyDirectory: settings.dataDir === undefined ? undefined : legacyDataDirectoryPath,
-        membershipVersion: options.membershipVersion
+        membershipVersion: options.membershipVersion,
+        repairPolicyVersion: options.repairPolicyVersion
       })
       await blockstore.open()
       await datastore.open()
@@ -70,7 +73,8 @@ export function createPersistentStores(
 }
 
 const persistentStores = createPersistentStores(config, {
-  membershipVersion: membershipVersion(config.nodes)
+  membershipVersion: membershipVersion(config.nodes),
+  repairPolicyVersion: repairPolicyVersion(config.replication.placement)
 })
 
 export const dataDirectoryPath = persistentStores.dataDirectoryPath
