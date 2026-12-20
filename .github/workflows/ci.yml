@@ -22,10 +22,12 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
-      # Install scripts must run here: Helia pulls @libp2p/webrtc, whose
-      # node-datachannel binary is required to import the module at all.
-      # package.json allowScripts permits that download; .npmrc
-      # strict-allow-scripts fails the job if a new unreviewed script appears.
+      - name: Install repository npm version
+        run: npm install --global npm@12.0.2
+
+      # Keep optional platform dependencies and reviewed install scripts
+      # enabled. node-datachannel's prebuild is an optional npm package;
+      # .npmrc fails the job if a new unreviewed script appears.
       - name: Install dependencies
         run: npm ci
 
@@ -40,6 +42,9 @@ jobs:
 
       - name: Build tests
         run: npm run test:build
+
+      - name: Check tooling compatibility
+        run: npm run test:tooling
 
       - name: Unit tests
         run: npm run test:unit

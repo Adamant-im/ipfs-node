@@ -39,7 +39,7 @@ so expect up to `health.checkpointIntervalMs` of lag once the underlying fault c
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "uptimeMs": 123456,
   "state": "ready",
   "height": 1720614960000,

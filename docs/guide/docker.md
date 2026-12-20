@@ -14,7 +14,8 @@ image, so the container is replaceable while the node keeps its peer identity an
 | Property          | Value                                                    |
 | ----------------- | -------------------------------------------------------- |
 | Repository        | `ghcr.io/adamant-im/ipfs-node`                           |
-| Base image        | `node:24.13.0-bookworm-slim`                             |
+| Base image        | `node:24.19.0-bookworm-slim`                             |
+| Build npm         | `12.0.2`                                                 |
 | Architectures     | `linux/amd64`, `linux/arm64`                             |
 | Runtime user      | `node`, uid 1000                                         |
 | Working directory | `/app`                                                   |
@@ -25,9 +26,9 @@ image, so the container is replaceable while the node keeps its peer identity an
 | Stop signal       | `SIGTERM`                                                |
 
 The base is Debian bookworm slim on the Node.js 24 line rather than Alpine. Helia pulls
-`@libp2p/webrtc`, whose `node-datachannel` native module downloads a prebuilt binary during
-install, and glibc is the combination this image is built and smoke-tested on. Alpine is not
-offered: musl prebuilds exist upstream, but nothing in this repository has validated that runtime.
+`@libp2p/webrtc`; the `node-datachannel` prebuilt comes from a platform-specific optional npm
+package. glibc is the combination this image is built and smoke-tested on. Alpine is not offered:
+musl prebuilds exist upstream, but nothing in this repository has validated that runtime.
 
 The build is multi-stage. The build stage runs `npm ci`, `npm run build`, then
 `npm prune --omit=dev --omit=peer`; the runtime stage copies only `package.json`,
@@ -145,23 +146,44 @@ after start is usually a configuration error; read `docker logs`. Every option i
 
 ## Persistent data
 
-`HOME` is `/data` in the image, and `storeFolder` is resolved from the home directory of the process
-user. With the default `storeFolder: '.adm-ipfs'` the store is `/data/.adm-ipfs`, which holds:
+`docker/config.example.json5` sets `dataDir: '/data'`, so both store directories are direct children
+of the mounted volume:
 
 - `blockstore/` with the content blocks
 - `datastore/` with the libp2p peer identity, the pin set, the file lifecycle registry, the
   pin-intent markers, the repair cycle cursor, and the health checkpoint
 
+Configurations that do not set `dataDir` retain the legacy fallback. `HOME` is `/data`, and the
+default `storeFolder: '.adm-ipfs'` therefore resolves to `/data/.adm-ipfs`.
+
 One `/data` volume is therefore the entire durable state of the node. Replacing the container while
 keeping the volume keeps the identity, the pins, and the content.
 
+Do not change an existing container from the legacy fallback to `dataDir: '/data'` by editing only
+the configuration. During the initial migration, startup refuses an empty target blockstore when
+the source has an actual block, and checks the peer key, current-membership checkpoint, repair
+evidence, lifecycle-registry records, pin-intent markers, and Helia pin metadata. It rejects a
+symbolic-link store root and every symbolic link below the selected stores, then records a
+completed migration marker only after a populated source passed those checks. This is a set of
+bounded safety checks, not a full comparison of every block. Explicit paths do walk their store
+trees for symbolic links on each start; the first migration also walks the retained legacy tree.
+Follow
+[Persistence](/operations/persistence) to copy and independently verify the complete store before
+changing the path.
+
 A named volume is initialized from the image, where `/data` is owned by uid 1000, so ownership is
-correct without an extra step. A host bind mount is not: create the directory and give it to uid
-1000 before the first start, or the process cannot write its stores.
+correct without an extra step. A host bind mount is not: create the directory with mode `0700` and
+give it to uid 1000 before the first start, or the process cannot keep its stores private and
+writable.
 
 ```bash
-sudo mkdir -p /srv/ipfs-node/data
+sudo install -d -o 1000 -g 1000 -m 700 /srv/ipfs-node
+sudo install -d -o 1000 -g 1000 -m 700 /srv/ipfs-node/data
 sudo chown -R 1000:1000 /srv/ipfs-node/data
+if command -v getfacl >/dev/null; then
+  sudo setfacl -R -b /srv/ipfs-node/data
+  sudo getfacl /srv/ipfs-node/data
+fi
 ```
 
 Losing the volume is not recoverable from the image. The node generates a new libp2p peer identity,
@@ -169,9 +191,7 @@ which changes the multiaddr other operators have configured for it, and content 
 appears missing — a request for such a CID ends in a `408` timeout rather than a `404`, because the
 node cannot know whether the content exists elsewhere.
 
-An optional absolute `dataDir` that would decouple the store path from `HOME` is open work in
-[issue #30](https://github.com/Adamant-im/ipfs-node/issues/30) and is not implemented. Backup and
-restore procedures are in [Persistence](/operations/persistence).
+Backup and restore procedures for both layouts are in [Persistence](/operations/persistence).
 
 ## Ports and exposure
 
@@ -287,14 +307,14 @@ image, once per architecture.
 docker build -t ipfs-node:local .
 ```
 
-The build needs network access, and install scripts must run: `node-datachannel` downloads its
-prebuilt binary during `npm ci`. The image copies `package.json` `allowScripts` and `.npmrc`
-`strict-allow-scripts=true`, so that download is permitted and a new unreviewed install script
-fails the build. A tree installed with `--ignore-scripts` fails at startup.
+The build needs registry access for the lockfile and its platform optional dependencies. Install
+scripts remain enabled for reviewed tooling, and the image copies `package.json` `allowScripts` and
+`.npmrc` `strict-allow-scripts=true`, so a new unreviewed dependency script fails the build.
 
 | Build argument   | Default                      | Purpose                                   |
 | ---------------- | ---------------------------- | ----------------------------------------- |
-| `NODE_IMAGE`     | `node:24.13.0-bookworm-slim` | Base image for both stages                |
+| `NODE_IMAGE`     | `node:24.19.0-bookworm-slim` | Base image for both stages                |
+| `NPM_VERSION`    | `12.0.2`                     | npm installed in the build stage          |
 | `IMAGE_VERSION`  | `0.0.0-dev`                  | `org.opencontainers.image.version` label  |
 | `IMAGE_REVISION` | `unknown`                    | `org.opencontainers.image.revision` label |
 | `IMAGE_CREATED`  | `1970-01-01T00:00:00Z`       | `org.opencontainers.image.created` label  |
@@ -327,7 +347,7 @@ local.
 `scripts/docker-smoke-test.sh` exercises an image the way this page says it should be run:
 configuration mounted at `/app/config.json5`, state on a single `/data` volume, an unprivileged
 user, and readiness taken from the JSON health state. It needs `docker`, `curl`, and `node`, and it
-removes the container, the volume, and its temporary directory on exit.
+removes both test containers, their volumes, and its temporary directory on exit.
 
 ```bash
 ./scripts/docker-smoke-test.sh ipfs-node:local
@@ -340,20 +360,21 @@ checked:
 ./scripts/docker-smoke-test.sh ghcr.io/adamant-im/ipfs-node:<version> linux/arm64
 ```
 
-The nine steps verify that the image:
+The ten steps verify that the image:
 
-1. starts from a mounted configuration and does not run as root
-2. reports a documented health state
-3. reaches `ready` with a non-zero checkpoint height
-4. agrees with its own bundled health check
-5. accepts a multipart upload, returns identical bytes on download, reports the file as `confirmed`,
+1. starts from a mounted configuration, writes under `/data`, and does not run as root
+2. creates the legacy `/data/.adm-ipfs` layout when `dataDir` is omitted, using a separate volume
+3. reports a documented health state
+4. reaches `ready` with a non-zero checkpoint height
+5. agrees with its own bundled health check
+6. accepts a multipart upload, returns identical bytes on download, reports the file as `confirmed`,
    and answers the authenticated `GET /api/node/details` with a peer id
-6. shuts down on `SIGTERM` with exit code `0` and the expected log line
-7. keeps its content and its libp2p peer identity when the container is replaced on the same volume
-8. applies a changed `maxFileCount` from the mounted file without a rebuild, visible in
+7. shuts down on `SIGTERM` with exit code `0` and the expected log line
+8. keeps its content and its libp2p peer identity when the container is replaced on the same volume
+9. applies a changed `maxFileCount` from the mounted file without a rebuild, visible in
    `GET /api/storage/policy`
-9. carries the administrative key in no layer, history entry, or metadata field, and ships no
-   `/app/config.json5` of its own
+10. carries the administrative key in no layer, history entry, or metadata field, and ships no
+    `/app/config.json5` of its own
 
 The same script runs in CI on both architectures for changes to the Dockerfile, the `docker/`
 directory, `src/`, or the dependency lockfile, and again against the published image after a

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
@@ -242,6 +242,51 @@ describe('FileRegistry', () => {
     await assert.doesNotReject(() => registry.remove(CID_A))
 
     assert.equal(await registry.get(CID_A), undefined)
+  })
+
+  it('does not treat an unreadable record as missing', async () => {
+    const registry = createRegistry()
+    await registerFile(registry, newFile(), {
+      confirmationRequired: true,
+      temporaryTtlMs: TTL
+    })
+    const stored = await registry.get(CID_A)
+    const recordPath = join(storeDir, 'datastore', 'adm', `test-${counter}`, `${CID_A}.data`)
+    const original = await readFile(recordPath)
+    await chmod(recordPath, 0o000)
+
+    try {
+      await assert.rejects(() => registry.get(CID_A), /Cannot read lifecycle registry record/)
+      await assert.rejects(() => registry.createIfAbsent(stored!), /Cannot read lifecycle registry/)
+    } finally {
+      await chmod(recordPath, 0o600)
+    }
+
+    assert.deepEqual(await readFile(recordPath), original)
+    assert.equal((await registry.get(CID_A))?.state, 'temporary')
+    assert.equal((await registry.get(CID_A))?.expiresAt, stored?.expiresAt)
+  })
+
+  it('does not include a content identifier when the registry directory is unreadable', async () => {
+    const registry = createRegistry()
+    await registerFile(registry)
+    const recordDirectory = join(storeDir, 'datastore', 'adm', `test-${counter}`)
+    await chmod(recordDirectory, 0o000)
+
+    try {
+      await assert.rejects(
+        () => registry.get(CID_A),
+        (err: unknown) => {
+          return (
+            err instanceof Error &&
+            /Cannot read lifecycle registry record: EACCES/.test(err.message) &&
+            !err.message.includes(CID_A)
+          )
+        }
+      )
+    } finally {
+      await chmod(recordDirectory, 0o700)
+    }
   })
 
   it('reports the record a registration replaced', async () => {

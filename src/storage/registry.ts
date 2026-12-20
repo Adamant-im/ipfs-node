@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { lstat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { Key } from 'interface-datastore'
 import type { Datastore, Pair } from 'interface-datastore'
 import { isActiveAdmission } from './admissionState.js'
@@ -276,6 +278,50 @@ function isMissingStore(err: unknown): boolean {
   return (err as { code?: string })?.code === 'ENOENT' || isNotFound(err)
 }
 
+function datastoreRoot(datastore: Datastore): string | undefined {
+  const path = (datastore as { path?: unknown }).path
+  return typeof path === 'string' ? path : undefined
+}
+
+function datastoreRecordPath(root: string, key: Key): string {
+  return `${join(root, ...key.list())}.data`
+}
+
+/**
+ * `FsDatastore.get()` reports every read failure as not found, including
+ * `EACCES`. A present file is therefore treated as unreadable rather than
+ * missing, so backfill cannot replace it.
+ */
+async function existingRecordUnreadable(datastore: Datastore, key: Key): Promise<boolean> {
+  const root = datastoreRoot(datastore)
+  if (root === undefined) {
+    return false
+  }
+
+  try {
+    await lstat(datastoreRecordPath(root, key))
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return false
+    }
+    throw unreadableRecordError(kindForKey(key), err)
+  }
+
+  return true
+}
+
+function kindForKey(key: Key): string {
+  return key.toString().includes('/pin-intent/') ? 'pin-intent marker' : 'lifecycle registry record'
+}
+
+function unreadableRecordError(kind: string, err?: unknown): Error {
+  const code =
+    err !== undefined && typeof (err as NodeJS.ErrnoException).code === 'string'
+      ? (err as NodeJS.ErrnoException).code
+      : 'UNREADABLE'
+  return new Error(`Cannot read ${kind}: ${code}`)
+}
+
 /**
  * Durable index of every file this node accepted, with its lifecycle state.
  *
@@ -471,6 +517,9 @@ export class FileRegistry {
       return record
     } catch (err) {
       if (isNotFound(err)) {
+        if (await existingRecordUnreadable(this.datastore, this.key(cid))) {
+          throw unreadableRecordError('lifecycle registry record')
+        }
         return undefined
       }
       throw err
@@ -538,6 +587,9 @@ export class FileRegistry {
       return true
     } catch (err) {
       if (isNotFound(err) || isMissingStore(err)) {
+        if (await existingRecordUnreadable(this.datastore, this.intentKey(cid))) {
+          throw unreadableRecordError('pin-intent marker')
+        }
         return false
       }
       throw err

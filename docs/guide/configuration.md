@@ -75,6 +75,7 @@ expression throws when the job is constructed, which is still before the API ser
 | `nodes[].name`              | string           | required                      | Non-empty label used in logs and peering output                                                             |
 | `nodes[].multiAddr`         | string           | required                      | Multiaddr containing a `/p2p/<peer-id>` component                                                           |
 | `storeFolder`               | string           | required                      | Directory name resolved against the home directory of the process user                                      |
+| `dataDir`                   | string           | omitted                       | Absolute directory override for all persistent state                                                        |
 | `logLevel`                  | string           | required                      | One of `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent`                                         |
 | `prettyLogs`                | boolean          | `false`                       | Routes logs through `pino-pretty`. Leave false in production: the default output is newline-delimited JSON. |
 | `peerDiscovery.bootstrap`   | array of strings | required                      | Multiaddrs dialled once at startup. May be empty.                                                           |
@@ -91,9 +92,20 @@ expression throws when the job is constructed, which is still before the API ser
 
 Notes on the less obvious entries:
 
-- `storeFolder` is always resolved from the home directory, so the persistent path is
-  `$HOME/<storeFolder>`, holding `blockstore/` and `datastore/`. An optional absolute `dataDir` is
-  tracked as [issue #30](https://github.com/Adamant-im/ipfs-node/issues/30) and is not implemented.
+- When `dataDir` is absent, `storeFolder` is resolved from the home directory and the persistent
+  path stays `$HOME/<storeFolder>`. When `dataDir` is present, it must be an absolute, non-root path
+  without surrounding whitespace or control characters, and the complete persistent state lives
+  under that path instead.
+- The startup check creates absent directories with owner-only permissions, rejects non-directory
+  paths, store-root symbolic links, and symbolic links below the stores, and verifies read/write
+  access before Helia starts. For migration, the initial copy must have at least one actual block
+  when the source has blocks, and it requires the same peer key plus byte-for-byte matching
+  current-membership checkpoint, repair evidence, lifecycle records, pin-intent markers, and pin
+  metadata. A completed migration writes `.ipfs-node-migration.json` only after a populated source
+  passed those checks. Later restarts keep the identity and selected-store checks and allow mutable
+  lifecycle, pin, and repair drift. It is not a full comparison of every block. Copy and
+  independently verify the complete legacy directory before changing `dataDir`; see
+  [Persistence](/operations/persistence).
 - `nodes` is more than a peer list. The same multiaddrs form the libp2p connection-manager allow
   list, and durable replication and health attestations are accepted only from those peers. Listing
   the node itself is harmless: its own peer id is filtered out before dialling, which lets every
@@ -464,8 +476,10 @@ its node reports at `GET /api/node/details`, and use the reachable address of th
     }
   ],
 
-  // Persistent state lives in $HOME/.adm-ipfs.
+  // Without dataDir, persistent state lives in $HOME/.adm-ipfs.
   storeFolder: '.adm-ipfs',
+  // Optional absolute path. Copy the complete legacy store before enabling it.
+  // dataDir: '/srv/ipfs-node/data',
   logLevel: 'info',
   prettyLogs: false,
 

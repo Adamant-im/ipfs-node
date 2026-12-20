@@ -44,20 +44,18 @@ git -C /opt/ipfs-node fetch --tags
 git -C /opt/ipfs-node checkout <tag>
 cd /opt/ipfs-node
 nvm use
+npm install --global npm@12.0.2
 rm -rf node_modules
-npm ci
+npm ci --ignore-scripts=false
 npm run build
 sudo systemctl start ipfs-node
 ```
 
-`npm ci` must run install scripts: the WebRTC transport package pulls a native module whose
-prebuilt binary is downloaded during installation. npm 12 blocks that download unless the package
-is listed in `package.json` `allowScripts`; this repository already lists `node-datachannel`.
-`.npmrc` sets `strict-allow-scripts=true`, so a lockfile bump that introduces a new install script
-fails the install instead of starting a process that cannot load Helia. A tree installed with
-`--ignore-scripts`, or without deleting `node_modules` after a major dependency change, can fail
-the same way. Confirm `node_modules/node-datachannel/build/Release/node_datachannel.node` exists
-before starting.
+`npm ci` must retain optional dependencies: the WebRTC transport package loads its native
+`node-datachannel` prebuilt from a matching `@node-datachannel/<platform>` package. `.npmrc` sets
+`strict-allow-scripts=true`, so a lockfile bump that introduces a new dependency install script
+fails closed. Do not copy `node_modules` across platforms or leave it in place after a major
+dependency change. Before starting, confirm `node -e "import('node-datachannel')"` exits cleanly.
 
 Review the configuration file against [Configuration](/guide/configuration) before starting.
 Unknown keys are ignored, so a removed option does not fail the start — it simply stops doing
@@ -73,8 +71,19 @@ docker run -d --name ipfs-node ... ghcr.io/adamant-im/ipfs-node:<version>
 ```
 
 Keep the same `/data` volume and the same mounted configuration file. The container is replaceable;
-the volume is the node. Pin an immutable version tag rather than tracking `latest`, so a rollback is
-a matter of naming the previous tag.
+the volume is the node. In particular, do not switch an existing container from the legacy
+`/data/.adm-ipfs` layout to the new example's `dataDir: '/data'` by replacing only the config.
+Copy the complete store first. During the initial migration, startup refuses an empty target
+blockstore when the source has an actual block, and checks the peer key, current-membership
+checkpoint, repair evidence, lifecycle-registry records, pin-intent markers, and Helia pin
+metadata. It rejects every symbolic link below the selected stores. It does not compare every
+block, so independently verify a known CID before accepting traffic. Pin an immutable version
+tag rather than tracking `latest`, so a rollback is a matter of naming the previous tag.
+
+A tag-only rollback to a release that predates `dataDir` is not sufficient: that release ignores the
+new option and opens `$HOME/<storeFolder>`. Stop the node, restore the latest complete migrated
+state into the old layout, and verify Peer ID and content before starting the older tag. Keep the
+source and target inactive at the same time during the copy.
 
 With Compose, change the image reference and run `docker compose up -d`.
 
@@ -132,8 +141,11 @@ In increasing order of disruption:
 - **Undo a release before collection runs.** A released file is unpinned but its blocks are still on
   disk. `POST /api/helia/pin/:cid` restores the pin and registers the file as confirmed again
 - **Roll back the software.** Check out the previous tag and rebuild, or run the previous immutable
-  container tag against the same volume. Downgrading is safe only when the persistent formats did
-  not change in the version being left; the release notes are the authority
+  container tag. If the older release predates `dataDir`, first restore the latest complete state
+  into the `$HOME/<storeFolder>` layout it opens; do not point that release at a stale retained
+  legacy copy. Verify the Peer ID and a known CID before traffic. Downgrading is also safe only when
+  the persistent formats did not otherwise change in the version being left; the release notes are
+  the authority
 - **Recover content already deleted.** Re-pin the CID with `POST /api/helia/pin/:cid` while a peer
   that still holds it is connected, and the DAG is pulled back over libp2p. Verify with
   `GET /api/file/:cid`

@@ -5,6 +5,7 @@ import { getStorageMetrics } from '../storage/metrics.js'
 import { getNodesList } from '../utils/utils.js'
 import { logger } from '../utils/logger.js'
 import { getRepairHealthEvidence } from '../replication.cron.js'
+import { runHealthCheckpointAttempt } from './checkpoint.js'
 import { membershipVersion } from './membership.js'
 import { loadHealthCheckpoint, saveHealthCheckpoint } from './persistence.js'
 import { HEALTH_PROTOCOL, registerHealthProtocol, requestHealthAttestation } from './protocol.js'
@@ -80,28 +81,19 @@ export function runHealthCheckpoint(): Promise<HealthSnapshot> {
   }
 
   const run = (async () => {
-    const now = Date.now()
-    const repair = getRepairHealthEvidence()
-    const attestedPeers = await countAttestations(now)
-    const storage = getStorageMetrics()
-    const evaluated = evaluateHealth(config.health, {
-      now,
-      heliaReady: helia.libp2p.status === 'started',
-      startupComplete,
-      startupHealthy,
-      storageUpdatedAt: storage.updatedAt,
-      storageAvailableBytes: storage.availableBytes,
-      storageReservedBytes: storage.reservedBytes,
-      repairRequired: repair.required,
-      repairSchedule: repair.schedule,
-      repairCompletedAt: repair.completedAt,
-      repairHealthy: repair.healthy,
-      repairBacklog: repair.backlog,
-      repairConsecutiveUnsuccessfulCycles: repair.consecutiveUnsuccessfulCycles,
-      repairLastCycle: repair.lastCycle,
-      attestedPeers,
-      membershipVersion: networkMembershipVersion,
-      previous
+    const { attestedPeers, evaluated } = await runHealthCheckpointAttempt({
+      policy: config.health,
+      now: Date.now(),
+      runtime: {
+        heliaReady: helia.libp2p.status === 'started',
+        startupComplete,
+        startupHealthy,
+        membershipVersion: networkMembershipVersion,
+        previous
+      },
+      readRepair: getRepairHealthEvidence,
+      readStorage: getStorageMetrics,
+      countAttestations
     })
 
     if (evaluated.completed !== undefined) {

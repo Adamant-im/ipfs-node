@@ -7,7 +7,7 @@
 # Set IPFS_NODE_IMAGE to a published, pinned tag to run the maintained image
 # instead of building from this checkout:
 #
-#   IPFS_NODE_IMAGE=ghcr.io/adamant-im/ipfs-node:0.1.0 docker compose up
+#   IPFS_NODE_IMAGE=ghcr.io/adamant-im/ipfs-node:<version> docker compose up
 #
 # This stack terminates no TLS. Never expose port 4000 to the internet directly;
 # put an HTTPS reverse proxy in front of it. See

@@ -1,10 +1,22 @@
 import { config } from './config.js'
 import { createIpfsNode, createUnixFs } from './ipfs-node.js'
 import { blockstore, datastore, openStores } from './store.js'
-import { logger } from './utils/logger.js'
+import { assertDirectPinsProtected } from './storage/pinning.js'
+import { logger, scrubLogValue } from './utils/logger.js'
 import { getAllowNodesMultiaddrs } from './utils/utils.js'
+import type { IpfsNode } from './ipfs-node.js'
 
-await openStores()
+function abortStartup(err: unknown): never {
+  const message = scrubLogValue(err instanceof Error ? err.message : String(err))
+  console.error(message)
+  process.exit(1)
+}
+
+try {
+  await openStores()
+} catch (err) {
+  abortStartup(err)
+}
 
 /**
  * The Helia node backing the HTTP API.
@@ -12,13 +24,21 @@ await openStores()
  * Created at import time so that the API routers can share a single node. See
  * `createIpfsNode` for the composition and why the Helia defaults are avoided.
  */
-export const helia = await createIpfsNode({
-  blockstore,
-  datastore,
-  listen: config.peerDiscovery.listen,
-  bootstrap: config.peerDiscovery.bootstrap,
-  allow: getAllowNodesMultiaddrs()
-})
+let startedHelia: IpfsNode
+try {
+  startedHelia = await createIpfsNode({
+    blockstore,
+    datastore,
+    listen: config.peerDiscovery.listen,
+    bootstrap: config.peerDiscovery.bootstrap,
+    allow: getAllowNodesMultiaddrs()
+  })
+  await assertDirectPinsProtected(startedHelia)
+} catch (err) {
+  abortStartup(err)
+}
+
+export const helia = startedHelia
 
 helia.libp2p.getMultiaddrs().forEach((addr) => {
   logger.info(`Listening on ${addr.toString()}`)
