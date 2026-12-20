@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { after, before, describe, it } from 'node:test'
@@ -217,9 +227,7 @@ describe('persistent data directory', () => {
 
     await assert.rejects(
       prepareDataDirectory(dataDir, { explicit: false }),
-      (err: unknown) =>
-        err instanceof DataDirectoryError &&
-        /Persistent store[\s\S]*must be a directory/.test(err.message)
+      (err: unknown) => err instanceof DataDirectoryError && /must be a directory/.test(err.message)
     )
   })
 
@@ -240,7 +248,9 @@ describe('persistent data directory', () => {
       }),
       (err: unknown) =>
         err instanceof DataDirectoryError &&
-        /resolves (?:outside selected|into legacy) data directory/.test(err.message)
+        /must not be a symbolic link|resolves (?:outside the selected|into the legacy) data directory/.test(
+          err.message
+        )
     )
   })
 
@@ -289,5 +299,138 @@ describe('persistent data directory', () => {
 
     await restartedBlockstore.close()
     await restartedDatastore.close()
+  })
+
+  it('rejects a store-root symbolic link on an explicit path', async () => {
+    const dataDir = join(directory, 'root-link')
+    await mkdir(join(dataDir, 'datastore'), { recursive: true })
+    await symlink(join(dataDir, 'datastore'), join(dataDir, 'blockstore'), 'dir')
+
+    await assert.rejects(prepareDataDirectory(dataDir), /must not be a symbolic link/)
+  })
+
+  it('refuses a marker that does not stand in for a complete copy', async () => {
+    const legacy = join(directory, 'marker-legacy')
+    const explicit = join(directory, 'marker-explicit')
+    await mkdir(join(legacy, 'datastore', 'pkcs8'), { recursive: true })
+    await mkdir(join(explicit, 'datastore', 'pkcs8'), { recursive: true })
+    await writeFile(join(legacy, 'datastore', 'pkcs8', 'self.data'), 'legacy-key')
+    await writeFile(join(explicit, 'datastore', 'pkcs8', 'self.data'), 'legacy-key')
+    const legacyBlockstore = new FsBlockstore(join(legacy, 'blockstore'))
+    await legacyBlockstore.open()
+    await legacyBlockstore.put(PERSISTED_CID, PERSISTED_BYTES)
+    await legacyBlockstore.close()
+    await mkdir(explicit, { recursive: true })
+    await writeFile(
+      join(explicit, '.ipfs-node-migration.json'),
+      `${JSON.stringify({
+        version: 1,
+        sourceDirectory: await realpath(legacy),
+        targetDirectory: await realpath(explicit),
+        completedAt: Date.now()
+      })}\n`
+    )
+
+    await assert.rejects(
+      prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy }),
+      /no copied blockstore content/
+    )
+  })
+
+  it('does not record a migration marker for an empty legacy directory', async () => {
+    const legacy = join(directory, 'empty-legacy')
+    const explicit = join(directory, 'empty-legacy-target')
+    await mkdir(join(legacy, 'blockstore'), { recursive: true })
+    await mkdir(join(legacy, 'datastore'), { recursive: true })
+    await mkdir(join(explicit, 'blockstore'), { recursive: true })
+    await mkdir(join(explicit, 'datastore', 'pkcs8'), { recursive: true })
+    await writeFile(join(explicit, 'datastore', 'pkcs8', 'self.data'), 'target-key')
+
+    await prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy })
+    await assert.rejects(stat(join(explicit, '.ipfs-node-migration.json')), { code: 'ENOENT' })
+
+    await mkdir(join(legacy, 'datastore', 'pkcs8'), { recursive: true })
+    await writeFile(join(legacy, 'datastore', 'pkcs8', 'self.data'), 'legacy-key')
+    const legacyBlockstore = new FsBlockstore(join(legacy, 'blockstore'))
+    await legacyBlockstore.open()
+    await legacyBlockstore.put(PERSISTED_CID, PERSISTED_BYTES)
+    await legacyBlockstore.close()
+    await assert.rejects(
+      prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy }),
+      /peer identity that does not match|no copied blockstore content/
+    )
+  })
+
+  it('refuses an initialized store that lost its peer key', async () => {
+    const dataDir = join(directory, 'missing-identity')
+    await mkdir(join(dataDir, 'datastore', 'adm', 'health'), { recursive: true })
+    await mkdir(join(dataDir, 'blockstore'), { recursive: true })
+    await writeFile(
+      join(dataDir, 'datastore', 'adm', 'health', 'checkpoint.data'),
+      JSON.stringify({
+        height: 0,
+        completedAt: Date.now(),
+        membershipVersion: 'a'.repeat(64),
+        attestedPeers: 0
+      })
+    )
+
+    await assert.rejects(prepareDataDirectory(dataDir), /missing the peer identity/)
+  })
+
+  it('refuses a missing blockstore when local content is still required', async () => {
+    const dataDir = join(directory, 'missing-blockstore')
+    await mkdir(join(dataDir, 'datastore', 'pin'), { recursive: true })
+    await mkdir(join(dataDir, 'datastore', 'pinned-block'), { recursive: true })
+    await mkdir(join(dataDir, 'datastore', 'pkcs8'), { recursive: true })
+    await writeFile(join(dataDir, 'datastore', 'pkcs8', 'self.data'), 'key')
+    await writeFile(join(dataDir, 'datastore', 'pin', 'pin.data'), 'pin')
+    await writeFile(join(dataDir, 'datastore', 'pinned-block', 'block.data'), 'ref')
+
+    await assert.rejects(prepareDataDirectory(dataDir), /requires locally held content/)
+  })
+
+  it('refuses direct pins without per-block metadata', async () => {
+    const dataDir = join(directory, 'missing-pinned-block')
+    await mkdir(join(dataDir, 'datastore', 'pin'), { recursive: true })
+    await mkdir(join(dataDir, 'datastore', 'pkcs8'), { recursive: true })
+    await mkdir(join(dataDir, 'blockstore'), { recursive: true })
+    await writeFile(join(dataDir, 'datastore', 'pkcs8', 'self.data'), 'key')
+    await writeFile(join(dataDir, 'datastore', 'pin', 'pin.data'), 'pin')
+    const blockstore = new FsBlockstore(join(dataDir, 'blockstore'))
+    await blockstore.open()
+    await blockstore.put(PERSISTED_CID, PERSISTED_BYTES)
+    await blockstore.close()
+
+    await assert.rejects(prepareDataDirectory(dataDir), /without per-block pin metadata/)
+  })
+
+  it('does not include a content identifier in a namespace read error', async () => {
+    const dataDir = join(directory, 'unreadable-registry-unit')
+    const recordPath = join(
+      dataDir,
+      'datastore',
+      'adm',
+      'files',
+      `${PERSISTED_CID.toString()}.data`
+    )
+    await mkdir(join(dataDir, 'datastore', 'pkcs8'), { recursive: true })
+    await mkdir(join(dataDir, 'datastore', 'adm', 'files'), { recursive: true })
+    await mkdir(join(dataDir, 'blockstore'), { recursive: true })
+    await writeFile(join(dataDir, 'datastore', 'pkcs8', 'self.data'), 'key')
+    await writeFile(recordPath, '{"cid":"x"}')
+    await chmod(recordPath, 0o000)
+
+    try {
+      await assert.rejects(prepareDataDirectory(dataDir), (err: unknown) => {
+        return (
+          err instanceof DataDirectoryError &&
+          /Cannot read datastore namespace "adm\/files": EACCES/.test(err.message) &&
+          !err.message.includes(PERSISTED_CID.toString())
+        )
+      })
+    } finally {
+      await chmod(recordPath, 0o600)
+    }
   })
 })

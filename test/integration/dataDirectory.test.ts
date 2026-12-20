@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { FsBlockstore } from 'blockstore-fs'
 import { FsDatastore } from 'datastore-fs'
 import { Key } from 'interface-datastore'
@@ -285,7 +288,7 @@ describe('explicit data directory integration', () => {
       try {
         await assert.rejects(
           explicitStores(target, home).open(),
-          /Cannot read persistent datastore record[\s\S]*pkcs8\/self\.data/
+          /Cannot read persistent datastore record "\/pkcs8\/self":/
         )
       } finally {
         await chmod(identityPath, 0o600)
@@ -296,7 +299,7 @@ describe('explicit data directory integration', () => {
       try {
         await assert.rejects(
           explicitStores(target, home).open(),
-          /Cannot read persistent datastore record[\s\S]*adm\/health\/checkpoint\.data/
+          /Cannot read persistent datastore record "\/adm\/health\/checkpoint":/
         )
       } finally {
         await chmod(checkpointPath, 0o600)
@@ -495,7 +498,7 @@ describe('explicit data directory integration', () => {
       })
       await assert.rejects(
         explicitStores(missingRegistryTarget, home).open(),
-        /does not match legacy datastore namespace "adm\/files"/
+        /namespace "adm\/files" does not match the legacy copy/
       )
 
       const newerTarget = join(root, 'newer-target')
@@ -539,6 +542,10 @@ describe('explicit data directory integration', () => {
       await cp(sourceStores.dataDirectoryPath, target, { recursive: true })
 
       await explicitStores(target, home).open()
+      await saveHealthCheckpoint(
+        new FsDatastore(join(target, 'datastore')),
+        checkpoint(now + 60_000)
+      )
       await new FsDatastore(join(target, 'datastore')).delete(
         new Key(`/adm/files/${CONTENT_CID.toString()}`)
       )
@@ -588,7 +595,7 @@ describe('explicit data directory integration', () => {
       await rm(incompletePinDir, { recursive: true, force: true })
       await assert.rejects(
         explicitStores(incompleteTarget, home).open(),
-        /does not match legacy datastore namespace "pinned-block"/
+        /namespace "pinned-block" does not match the legacy copy/
       )
 
       await cp(sourceStores.dataDirectoryPath, completeTarget, { recursive: true })
@@ -629,7 +636,7 @@ describe('explicit data directory integration', () => {
 
       await assert.rejects(
         explicitStores(target, home).open(),
-        /does not match legacy datastore namespace "adm\/pin-intent"/
+        /namespace "adm\/pin-intent" does not match the legacy copy/
       )
     } finally {
       if (started !== undefined) {
@@ -665,7 +672,7 @@ describe('explicit data directory integration', () => {
 
       await assert.rejects(
         explicitStores(target, home).open(),
-        /does not match legacy datastore namespace "adm\/files"/
+        /namespace "adm\/files" does not match the legacy copy/
       )
 
       const unreadableTarget = join(root, 'unreadable-registry')
@@ -683,7 +690,7 @@ describe('explicit data directory integration', () => {
       try {
         await assert.rejects(
           explicitStores(unreadableTarget, home).open(),
-          /Cannot read datastore namespace[\s\S]*adm\/files/
+          /Cannot read datastore namespace "adm\/files":/
         )
       } finally {
         await chmod(unreadableRecord, 0o600)
@@ -722,7 +729,7 @@ describe('explicit data directory integration', () => {
         'dir'
       )
 
-      await assert.rejects(explicitStores(target, home).open(), /contains symbolic link/)
+      await assert.rejects(explicitStores(target, home).open(), /contains a symbolic link/)
       assert.deepEqual(
         await loadHealthCheckpoint(new FsDatastore(sourceStores.datastorePath)),
         sourceCheckpoint
@@ -746,7 +753,7 @@ describe('explicit data directory integration', () => {
     await symlink(outside, join(target, 'datastore', 'escape'), 'dir')
 
     try {
-      await assert.rejects(explicitStores(target, home).open(), /contains symbolic link/)
+      await assert.rejects(explicitStores(target, home).open(), /contains a symbolic link/)
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -780,7 +787,7 @@ describe('explicit data directory integration', () => {
     const nested = join(home, '.adm-ipfs', 'custom')
 
     try {
-      await assert.rejects(explicitStores(nested, home).open(), /is inside legacy directory/)
+      await assert.rejects(explicitStores(nested, home).open(), /is inside the legacy directory/)
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -903,6 +910,258 @@ describe('explicit data directory integration', () => {
         await stopNode(started)
       }
       await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('checks pin protection, identity, and local content without a visible source', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-new-host-'))
+    const home = join(root, 'source-home')
+    const absentHome = join(root, 'absent-home')
+    const sourceStores = legacyStores(home)
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(sourceStores)
+      await started.stores.blockstore.put(CONTENT_CID, CONTENT_BYTES)
+      await pinFile(started.node, CONTENT_CID)
+      await new FileRegistry(started.stores.datastore).save({
+        ...temporaryRecord(CONTENT_CID.toString(), Date.now()),
+        state: 'confirmed',
+        expiresAt: null,
+        confirmedAt: Date.now()
+      })
+      await saveHealthCheckpoint(started.stores.datastore, checkpoint(Date.now()))
+      await stopNode(started)
+      started = undefined
+
+      const missingPins = join(root, 'missing-pins')
+      await cp(sourceStores.dataDirectoryPath, missingPins, { recursive: true })
+      await rm(join(missingPins, 'datastore', 'pinned-block'), { recursive: true, force: true })
+      await assert.rejects(
+        explicitStores(missingPins, absentHome).open(),
+        /without per-block pin metadata/
+      )
+
+      const missingIdentity = join(root, 'missing-identity')
+      await cp(sourceStores.dataDirectoryPath, missingIdentity, { recursive: true })
+      await new FsDatastore(join(missingIdentity, 'datastore')).delete(SELF_KEY)
+      await assert.rejects(
+        explicitStores(missingIdentity, absentHome).open(),
+        /missing the peer identity/
+      )
+
+      const missingBlockstore = join(root, 'missing-blockstore')
+      await cp(
+        join(sourceStores.dataDirectoryPath, 'datastore'),
+        join(missingBlockstore, 'datastore'),
+        {
+          recursive: true
+        }
+      )
+      await assert.rejects(
+        explicitStores(missingBlockstore, absentHome).open(),
+        /requires locally held content/
+      )
+
+      const completeTarget = join(root, 'complete-target')
+      await cp(sourceStores.dataDirectoryPath, completeTarget, { recursive: true })
+      started = await startNode(explicitStores(completeTarget, absentHome))
+      assert.equal(await started.node.pins.isPinned(CONTENT_CID), true)
+      await started.node.gc()
+      assert.deepEqual(
+        await readUnixFsFile(started.stores, CONTENT_CID),
+        Buffer.from(CONTENT_BYTES)
+      )
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not promote an unreadable temporary record on a new host', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-unreadable-record-'))
+    const home = join(root, 'source-home')
+    const absentHome = join(root, 'absent-home')
+    const sourceStores = legacyStores(home)
+    const target = join(root, 'target')
+    const now = Date.now()
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(sourceStores)
+      await started.stores.blockstore.put(CONTENT_CID, CONTENT_BYTES)
+      await pinFile(started.node, CONTENT_CID)
+      await new FileRegistry(started.stores.datastore).save(
+        temporaryRecord(CONTENT_CID.toString(), now)
+      )
+      await stopNode(started)
+      started = undefined
+      await cp(sourceStores.dataDirectoryPath, target, { recursive: true })
+
+      const recordPath = join(target, 'datastore', 'adm', 'files', `${CONTENT_CID.toString()}.data`)
+      const original = await readFile(recordPath)
+      await chmod(recordPath, 0o000)
+      try {
+        await assert.rejects(
+          explicitStores(target, absentHome).open(),
+          /Cannot read datastore namespace "adm\/files":/
+        )
+      } finally {
+        await chmod(recordPath, 0o600)
+      }
+      assert.deepEqual(await readFile(recordPath), original)
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects obsolete repair success after a placement-policy change', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-policy-'))
+    const home = join(root, 'home')
+    const sourceStores = legacyStores(home)
+    const target = join(root, 'target')
+    const completedAt = Date.now()
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(sourceStores)
+      await saveRepairEvidence(started.stores.datastore, {
+        ...repairEvidence(completedAt, false),
+        policyVersion: 'b'.repeat(64)
+      })
+      await stopNode(started)
+      started = undefined
+      await cp(sourceStores.dataDirectoryPath, target, { recursive: true })
+      await saveRepairEvidence(
+        new FsDatastore(join(target, 'datastore')),
+        repairEvidence(completedAt - 60_000, true)
+      )
+
+      await assert.rejects(
+        explicitStores(target, home).open(),
+        /does not preserve legacy record "\/adm\/health\/repair-cycle"/
+      )
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects a legacy store root that is a symbolic link', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-legacy-root-link-'))
+    const home = join(root, 'home')
+    const sourceStores = legacyStores(home)
+    const target = join(root, 'target')
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(sourceStores)
+      await saveHealthCheckpoint(started.stores.datastore, checkpoint(Date.now()))
+      const sourceCheckpoint = await loadHealthCheckpoint(started.stores.datastore)
+      await stopNode(started)
+      started = undefined
+      await cp(sourceStores.dataDirectoryPath, target, { recursive: true })
+      await rm(sourceStores.datastorePath, { recursive: true, force: true })
+      await symlink(join(target, 'datastore'), sourceStores.datastorePath, 'dir')
+
+      await assert.rejects(explicitStores(target, home).open(), /must not be a symbolic link/)
+      assert.deepEqual(
+        await loadHealthCheckpoint(new FsDatastore(join(target, 'datastore'))),
+        sourceCheckpoint
+      )
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not print a content identifier when startup cannot read a registry record', async () => {
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+    const entry = join(repoRoot, 'dist', 'index.js')
+    assert.equal(existsSync(entry), true, 'dist/index.js must exist before the process-level check')
+
+    const home = await mkdtemp(join(tmpdir(), 'ipfs-node-data-dir-process-'))
+    const dataDir = join(home, '.adm-ipfs-test')
+    const stores = createPersistentStores(
+      { storeFolder: '.adm-ipfs-test' },
+      {
+        homeDirectory: home,
+        membershipVersion: MEMBERSHIP,
+        repairPolicyVersion: REPAIR_POLICY_VERSION
+      }
+    )
+    let started: StartedNode | undefined
+
+    try {
+      started = await startNode(stores)
+      await started.stores.blockstore.put(CONTENT_CID, CONTENT_BYTES)
+      await pinFile(started.node, CONTENT_CID)
+      await new FileRegistry(started.stores.datastore).save(
+        temporaryRecord(CONTENT_CID.toString(), Date.now())
+      )
+      await stopNode(started)
+      started = undefined
+
+      const recordPath = join(
+        dataDir,
+        'datastore',
+        'adm',
+        'files',
+        `${CONTENT_CID.toString()}.data`
+      )
+      await chmod(recordPath, 0o000)
+
+      const output = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+        (resolve, reject) => {
+          const child = spawn(process.execPath, [entry], {
+            cwd: repoRoot,
+            env: {
+              ...process.env,
+              HOME: home,
+              IPFS_NODE_CONFIG: 'test'
+            }
+          })
+          let stdout = ''
+          let stderr = ''
+          child.stdout.on('data', (chunk: Buffer) => {
+            stdout += chunk.toString()
+          })
+          child.stderr.on('data', (chunk: Buffer) => {
+            stderr += chunk.toString()
+          })
+          child.on('error', reject)
+          child.on('close', (code) => {
+            resolve({ code, stdout, stderr })
+          })
+        }
+      )
+
+      const combined = `${output.stdout}\n${output.stderr}`
+      assert.notEqual(output.code, 0)
+      assert.equal(combined.includes(CONTENT_CID.toString()), false)
+      assert.match(combined, /Cannot read datastore namespace "adm\/files": EACCES/)
+    } finally {
+      if (started !== undefined) {
+        await stopNode(started)
+      }
+      try {
+        await chmod(
+          join(dataDir, 'datastore', 'adm', 'files', `${CONTENT_CID.toString()}.data`),
+          0o600
+        )
+      } catch {
+        // The store may not have been created.
+      }
+      await rm(home, { recursive: true, force: true })
     }
   })
 })

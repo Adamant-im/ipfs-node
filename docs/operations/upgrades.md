@@ -75,8 +75,9 @@ the volume is the node. In particular, do not switch an existing container from 
 `/data/.adm-ipfs` layout to the new example's `dataDir: '/data'` by replacing only the config.
 Copy the complete store first. During the initial migration, startup refuses an empty target
 blockstore when the source has an actual block, and checks the peer key, current-membership
-checkpoint, repair evidence, lifecycle-registry records, and escaping links. It does not compare
-every block, so independently verify a known CID before accepting traffic. Pin an immutable version
+checkpoint, repair evidence, lifecycle-registry records, pin-intent markers, and Helia pin
+metadata. It rejects every symbolic link below the selected stores. It does not compare every
+block, so independently verify a known CID before accepting traffic. Pin an immutable version
 tag rather than tracking `latest`, so a rollback is a matter of naming the previous tag.
 
 A tag-only rollback to a release that predates `dataDir` is not sufficient: that release ignores the

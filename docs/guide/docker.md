@@ -162,7 +162,9 @@ keeping the volume keeps the identity, the pins, and the content.
 Do not change an existing container from the legacy fallback to `dataDir: '/data'` by editing only
 the configuration. During the initial migration, startup refuses an empty target blockstore when
 the source has an actual block, and checks the peer key, current-membership checkpoint, repair
-evidence, lifecycle-registry records, and links that escape the selected paths. This is a set of
+evidence, lifecycle-registry records, pin-intent markers, and Helia pin metadata. It rejects a
+symbolic-link store root and every symbolic link below the selected stores, then records a
+completed migration marker only after a populated source passed those checks. This is a set of
 bounded safety checks, not a full comparison of every block. Explicit paths do walk their store
 trees for symbolic links on each start; the first migration also walks the retained legacy tree.
 Follow

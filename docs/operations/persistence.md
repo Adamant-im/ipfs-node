@@ -37,18 +37,27 @@ explicitly when the fallback is in use; see [Installation](/guide/installation) 
 
 An explicit `dataDir` must be absolute and must not resolve to the filesystem root. Startup creates
 new data, blockstore, and datastore directories with mode `0700`, rejects existing non-directory
-paths, refuses symbolic links anywhere below the selected stores, and
+paths, refuses a symbolic-link store root and any symbolic link below the selected stores, and
 verifies that the process can open and write them before Helia starts. It does not silently chmod an
 existing operator-managed directory or mount.
+
+On every start, the selected store must keep `/pkcs8/self` when the remaining datastore already
+shows an initialized node, must keep per-block pin metadata when direct pins exist, and must keep a
+non-empty blockstore when pins or locally held registry records still require content. Unreadable
+lifecycle or pin-intent records abort startup. These selected-store checks also run when the legacy
+directory is absent, which is the usual case after a move to another host.
 
 If a populated legacy directory is still present, startup applies bounded migration checks. During
 the initial copy, a target cannot have an empty blockstore when the legacy blockstore contains an
 actual block, and empty shard directories do not count as blocks. The target must have the same
 peer key; current-membership checkpoint, repair evidence, lifecycle records, pin-intent markers,
-direct-pin metadata, and per-block pin metadata must match byte-for-byte. A valid migration writes
-`.ipfs-node-migration.json` so later target restarts can allow its legitimate lifecycle changes
-without re-validating mutable files against a stale source. The marker also means the old copy is
-no longer authoritative; keep rollback safety under operator control as described below.
+direct-pin metadata, and per-block pin metadata must match byte-for-byte. Repair evidence is
+compared even when the source policy is no longer the selected policy. A populated source that
+passed those checks writes `.ipfs-node-migration.json`. An empty legacy directory does not. The
+marker lets a later restart allow legitimate lifecycle and garbage-collection drift only after the
+target checkpoint has advanced. Identity is still compared while the source remains visible, and a
+marker alone cannot open an incomplete copy. The marker also means the old copy is no longer
+authoritative; keep rollback safety under operator control as described below.
 
 These checks do not enumerate every legacy CID or compare block contents. They do, however, walk
 the selected blockstore and datastore trees to reject nested links, and during the first migration

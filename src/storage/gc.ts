@@ -315,6 +315,11 @@ export async function runGarbageCollection(options: GcRunOptions): Promise<GcRep
         }
 
         const createdPin = await pinFile(options.node, cid)
+        // Helia refuses to add an existing direct pin, so a leftover `/pin/`
+        // record without `/pinned-block/` metadata would otherwise look repaired.
+        if (!(await isProtected(options.node, cid))) {
+          throw new Error('Confirmed file is not protected')
+        }
 
         try {
           await registry.save({ ...current, pinned: true })

@@ -97,11 +97,14 @@ Notes on the less obvious entries:
   without surrounding whitespace or control characters, and the complete persistent state lives
   under that path instead.
 - The startup check creates absent directories with owner-only permissions, rejects non-directory
-  paths and symbolic links below the stores, and verifies read/write access before Helia starts. For migration,
-  the initial copy must have at least one actual block when the source has blocks, and it requires
-  the same peer key plus non-regressing current-membership checkpoint, repair, and registry state.
-  It is not a full comparison of every block. Copy and independently verify the complete legacy
-  directory before changing `dataDir`; see [Persistence](/operations/persistence).
+  paths, store-root symbolic links, and symbolic links below the stores, and verifies read/write
+  access before Helia starts. For migration, the initial copy must have at least one actual block
+  when the source has blocks, and it requires the same peer key plus byte-for-byte matching
+  current-membership checkpoint, repair evidence, lifecycle records, pin-intent markers, and pin
+  metadata. A completed migration writes `.ipfs-node-migration.json` only after a populated source
+  passed those checks. It is not a full comparison of every block. Copy and independently verify
+  the complete legacy directory before changing `dataDir`; see
+  [Persistence](/operations/persistence).
 - `nodes` is more than a peer list. The same multiaddrs form the libp2p connection-manager allow
   list, and durable replication and health attestations are accepted only from those peers. Listing
   the node itself is harmless: its own peer id is filtered out before dialling, which lets every

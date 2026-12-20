@@ -112,3 +112,23 @@ export async function isDirectlyPinned(node: IpfsNode, cid: CID): Promise<boolea
 export function parseRecordCid(cid: string): CID {
   return CID.parse(cid)
 }
+
+/**
+ * Refuse startup when a direct pin is not protected from collection.
+ *
+ * Helia `isPinned` reads per-block metadata. A copied `/pin/` record without
+ * `/pinned-block/` leaves `pins.add` unable to rebuild protection, and garbage
+ * collection can then delete the only local blocks.
+ *
+ * @param node Started Helia node whose pinset is about to be served
+ */
+export async function assertDirectPinsProtected(node: IpfsNode): Promise<void> {
+  for await (const pin of node.pins.ls()) {
+    if (!(await node.pins.isPinned(pin.cid))) {
+      throw new Error(
+        'Selected store has a direct pin without per-block protection. ' +
+          'Restore the complete pin metadata before startup.'
+      )
+    }
+  }
+}
