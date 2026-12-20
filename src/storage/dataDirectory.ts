@@ -581,9 +581,33 @@ async function* iterateNamespaceEntries(
     throw storageFailure('inspect datastore namespace', err, namespace)
   }
 
+  let canonicalRoot: string
+  try {
+    canonicalRoot = await realpath(dataDirectory)
+  } catch (err) {
+    throw storageFailure('inspect datastore namespace', err, namespace)
+  }
+
   while (pending.length > 0) {
     const current = pending.pop()
     if (current === undefined) continue
+
+    let canonical: string
+    try {
+      canonical = await realpath(current)
+    } catch (err) {
+      if (isMissing(err) && current === root) {
+        return
+      }
+      throw storageFailure('inspect datastore namespace', err, namespace)
+    }
+    if (!isSameOrWithin(canonicalRoot, canonical)) {
+      throw new DataDirectoryError(
+        `Datastore namespace "${namespace}" resolves outside the selected data directory`
+      )
+    }
+    if (visited.has(canonical)) continue
+    visited.add(canonical)
 
     let entries
     try {
@@ -594,26 +618,6 @@ async function* iterateNamespaceEntries(
       }
       throw storageFailure('inspect datastore namespace', err, namespace)
     }
-
-    let canonical: string
-    try {
-      canonical = await realpath(current)
-    } catch (err) {
-      throw storageFailure('inspect datastore namespace', err, namespace)
-    }
-    let canonicalRoot: string
-    try {
-      canonicalRoot = await realpath(dataDirectory)
-    } catch (err) {
-      throw storageFailure('inspect datastore namespace', err, namespace)
-    }
-    if (!isSameOrWithin(canonicalRoot, canonical)) {
-      throw new DataDirectoryError(
-        `Datastore namespace "${namespace}" resolves outside the selected data directory`
-      )
-    }
-    if (visited.has(canonical)) continue
-    visited.add(canonical)
 
     try {
       for await (const entry of entries) {
@@ -634,6 +638,8 @@ async function* iterateNamespaceEntries(
         throw err
       }
       throw storageFailure('read datastore namespace', err, namespace)
+    } finally {
+      await entries.close().catch(() => undefined)
     }
   }
 }
@@ -751,37 +757,48 @@ async function blockstoreHasActualBlocks(dataDirectory: string): Promise<boolean
   const root = join(dataDirectory, 'blockstore')
   const pending = [root]
 
-  while (pending.length > 0) {
-    const current = pending.pop()
-    if (current === undefined) continue
+  try {
+    while (pending.length > 0) {
+      const current = pending.pop()
+      if (current === undefined) continue
 
-    let entries
-    try {
-      entries = await opendir(current)
-    } catch (err) {
-      if (isMissing(err) && current === root) {
-        return false
-      }
-      throw storageFailure('read persistent blockstore', err)
-    }
-
-    for await (const entry of entries) {
-      const entryPath = join(entry.parentPath, entry.name)
-      const entryKind = await classifyEntry(entry, entryPath)
-      if (entryKind === 'directory') {
-        pending.push(entryPath)
-      } else if (entryKind === 'file' && entry.name.endsWith(BLOCK_SHARDING.extension)) {
-        try {
-          const cid = BLOCK_SHARDING.decode(entry.name)
-          const encoded = BLOCK_SHARDING.encode(cid)
-          if (relative(root, entryPath) === join(encoded.dir, encoded.file)) {
-            return true
-          }
-        } catch {
-          // A non-block file does not count as content.
+      let entries
+      try {
+        entries = await opendir(current)
+      } catch (err) {
+        if (isMissing(err) && current === root) {
+          return false
         }
+        throw err
+      }
+
+      try {
+        for await (const entry of entries) {
+          const entryPath = join(entry.parentPath, entry.name)
+          const entryKind = await classifyEntry(entry, entryPath)
+          if (entryKind === 'directory') {
+            pending.push(entryPath)
+          } else if (entryKind === 'file' && entry.name.endsWith(BLOCK_SHARDING.extension)) {
+            try {
+              const cid = BLOCK_SHARDING.decode(entry.name)
+              const encoded = BLOCK_SHARDING.encode(cid)
+              if (relative(root, entryPath) === join(encoded.dir, encoded.file)) {
+                return true
+              }
+            } catch {
+              // A non-block file does not count as content.
+            }
+          }
+        }
+      } finally {
+        await entries.close().catch(() => undefined)
       }
     }
+  } catch (err) {
+    if (err instanceof DataDirectoryError) {
+      throw err
+    }
+    throw storageFailure('read persistent blockstore', err)
   }
 
   return false
@@ -910,23 +927,34 @@ function migrationMatches(
   return marker?.sourceDirectory === sourceDirectory && marker.targetDirectory === targetDirectory
 }
 
+async function assertLegacyStoreRoots(legacyDirectory: string): Promise<void> {
+  for (const kind of ['blockstore', 'datastore'] as const) {
+    const path = join(legacyDirectory, kind)
+    try {
+      const stats = await lstat(path)
+      if (stats.isSymbolicLink()) {
+        throw new DataDirectoryError(`Persistent ${kind} must not be a symbolic link`)
+      }
+    } catch (err) {
+      if (err instanceof DataDirectoryError) {
+        throw err
+      }
+      if (isMissing(err)) {
+        continue
+      }
+      throw storageFailure(`inspect persistent ${kind}`, err)
+    }
+  }
+}
+
 async function assertPostMigrationSourceGuard(
   targetDirectory: string,
-  legacyDirectory: string,
-  marker: MigrationMarker
+  legacyDirectory: string
 ): Promise<void> {
   if (
-    !(await blockstoreHasActualBlocks(legacyDirectory)) ||
-    (await blockstoreHasActualBlocks(targetDirectory))
+    (await blockstoreHasActualBlocks(legacyDirectory)) &&
+    !(await blockstoreHasActualBlocks(targetDirectory))
   ) {
-    return
-  }
-
-  const targetCheckpoint = await readOptionalCheckpoint(targetDirectory)
-  const operated =
-    targetCheckpoint.checkpoint !== undefined &&
-    targetCheckpoint.checkpoint.completedAt > marker.completedAt
-  if ((await selectedStoreRequiresLocalContent(targetDirectory)) || !operated) {
     throw new DataDirectoryError(
       'Selected data directory has no copied blockstore content while the legacy directory is ' +
         'populated. Copy the complete legacy directory and retry.'
@@ -1087,6 +1115,27 @@ function assertMatchingOptionalRecord(
 
 async function ensureDirectory(dataDirectory: string): Promise<void> {
   try {
+    const existing = await lstat(dataDirectory)
+    if (existing.isSymbolicLink()) {
+      try {
+        await stat(dataDirectory)
+      } catch (err) {
+        if (isMissing(err)) {
+          throw new DataDirectoryError('Data directory is a symbolic link whose target is missing')
+        }
+        throw storageFailure('inspect data directory', err)
+      }
+    }
+  } catch (err) {
+    if (err instanceof DataDirectoryError) {
+      throw err
+    }
+    if (!isMissing(err)) {
+      throw storageFailure('inspect data directory', err)
+    }
+  }
+
+  try {
     await mkdir(dataDirectory, { recursive: true, mode: 0o700 })
   } catch (err) {
     throw storageFailure('create data directory', err)
@@ -1230,8 +1279,14 @@ export async function prepareDataDirectory(
     if (canonicalLegacy !== undefined && !sameAsLegacy) {
       const marker = await readMigrationMarker(selectedPath)
       const completed = migrationMatches(marker, canonicalLegacy, canonicalDirectory)
-      const legacyStore = await inspectPersistentStore(legacyPath, undefined, undefined, true, true)
       if (!completed || marker === null) {
+        const legacyStore = await inspectPersistentStore(
+          legacyPath,
+          undefined,
+          undefined,
+          true,
+          true
+        )
         await assertMigrationIntegrity(
           selectedPath,
           legacyPath,
@@ -1247,8 +1302,9 @@ export async function prepareDataDirectory(
           }
         }
       } else {
+        await assertLegacyStoreRoots(legacyPath)
         await assertIdentityMatch(selectedPath, legacyPath)
-        await assertPostMigrationSourceGuard(selectedPath, legacyPath, marker)
+        await assertPostMigrationSourceGuard(selectedPath, legacyPath)
       }
     }
 

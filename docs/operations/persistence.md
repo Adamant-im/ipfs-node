@@ -50,7 +50,8 @@ pin check verifies the root block recorded by Helia `isPinned`; it does not walk
 of a multi-block DAG. A fallback path that omits `dataDir` keeps the previous behavior for a
 malformed checkpoint or repair record: startup continues and the node treats that record as absent.
 That fallback still refuses an actual blockstore wipe when pins or locally held records remain, and
-it refuses a datastore namespace whose root is a symbolic link.
+it refuses a datastore namespace whose root is a symbolic link. A fallback `blockstore/` root that
+is itself a symbolic link is followed, matching the previous store-root behavior.
 
 If a populated legacy directory is still present, startup applies bounded migration checks. During
 the initial copy, a target cannot have an empty blockstore when the legacy blockstore contains an
@@ -60,17 +61,19 @@ direct-pin metadata, and per-block pin metadata must match byte-for-byte. Repair
 compared even when the source policy is no longer the selected policy. A populated source that
 passed those checks writes `.ipfs-node-migration.json`. An empty legacy directory does not. After
 that marker exists, later restarts compare identity and still refuse an empty target blockstore
-while the source has blocks, unless the target no longer requires local content and its checkpoint
-is newer than the marker. Mutable lifecycle, pin, and repair changes are allowed, including after a
-membership change. A marker alone cannot open an incomplete copy. The marker also means the old copy
-is no longer authoritative; keep rollback safety under operator control as described below.
+while the source has blocks. Mutable lifecycle, pin, and repair changes are allowed, including after
+a membership change. The marker is an ordinary local file: it is not a digest of the copied trees
+and it is not authenticated against later edits. After the target has collected its last local
+block, rename or remove the retained legacy directory before the next restart. A marker alone cannot
+open an incomplete copy. The marker also means the old copy is no longer authoritative; keep
+rollback safety under operator control as described below.
 
 These checks do not enumerate every legacy CID or compare block contents. They do, however, walk
 the selected blockstore and datastore trees to reject nested links, and during the first migration
-they also walk the source tree. For large stores, this startup work scales with the number and depth
-of entries even though CID content is not compared. Operators must still copy and verify the
-complete store, including a known-CID byte-for-byte retrieval, rather than treating startup as a
-backup verifier.
+they also walk the source tree. After the marker exists, later restarts do not deep-scan the retired
+legacy tree. For large stores, this startup work scales with the number and depth of entries even
+though CID content is not compared. Operators must still copy and verify the complete store,
+including a known-CID byte-for-byte retrieval, rather than treating startup as a backup verifier.
 
 ## Backing up
 

@@ -513,6 +513,8 @@ describe('explicit data directory integration', () => {
         recursive: true,
         force: true
       })
+      await assert.rejects(explicitStores(newerTarget, home).open(), /no copied blockstore content/)
+      await rm(sourceStores.dataDirectoryPath, { recursive: true, force: true })
       await assert.doesNotReject(explicitStores(newerTarget, home).open())
     } finally {
       if (started !== undefined) {

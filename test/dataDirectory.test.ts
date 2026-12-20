@@ -3,7 +3,6 @@ import {
   chmod,
   mkdir,
   mkdtemp,
-  readFile,
   realpath,
   rename,
   rm,
@@ -583,7 +582,7 @@ describe('persistent data directory', () => {
     )
   })
 
-  it('allows an operated target to drop local content while the legacy copy remains', async () => {
+  it('refuses an emptied target while the populated legacy copy remains', async () => {
     const legacy = join(directory, 'operated-legacy')
     const explicit = join(directory, 'operated-explicit')
     await mkdir(join(legacy, 'datastore', 'pkcs8'), { recursive: true })
@@ -600,27 +599,97 @@ describe('persistent data directory', () => {
     await targetBlockstore.close()
 
     await prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy })
-    const marker = JSON.parse(
-      await readFile(join(explicit, '.ipfs-node-migration.json'), 'utf8')
-    ) as { completedAt: number }
-    await mkdir(join(explicit, 'datastore', 'adm', 'health'), { recursive: true })
-    await writeFile(
-      join(explicit, 'datastore', 'adm', 'health', 'checkpoint.data'),
-      JSON.stringify({
-        height: 0,
-        completedAt: marker.completedAt + 1_000,
-        membershipVersion: 'a'.repeat(64),
-        attestedPeers: 0
-      })
-    )
     const emptied = new FsBlockstore(join(explicit, 'blockstore'))
     await emptied.open()
     await emptied.delete(PERSISTED_CID)
     await emptied.close()
 
+    await assert.rejects(
+      prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy }),
+      /no copied blockstore content/
+    )
+    await rm(legacy, { recursive: true, force: true })
     await assert.doesNotReject(
       prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy })
     )
+  })
+
+  it('refuses a marker with completedAt 0 and a copied checkpoint on an empty target', async () => {
+    const legacy = join(directory, 'forged-marker-legacy')
+    const explicit = join(directory, 'forged-marker-explicit')
+    const completedAt = Date.now() - 86_400_000
+    await mkdir(join(legacy, 'datastore', 'pkcs8'), { recursive: true })
+    await mkdir(join(legacy, 'datastore', 'adm', 'files'), { recursive: true })
+    await mkdir(join(legacy, 'datastore', 'adm', 'health'), { recursive: true })
+    await mkdir(join(explicit, 'datastore', 'pkcs8'), { recursive: true })
+    await mkdir(join(explicit, 'datastore', 'adm', 'health'), { recursive: true })
+    await writeFile(join(legacy, 'datastore', 'pkcs8', 'self.data'), 'legacy-key')
+    await writeFile(join(explicit, 'datastore', 'pkcs8', 'self.data'), 'legacy-key')
+    await writeFile(
+      join(legacy, 'datastore', 'adm', 'files', `${PERSISTED_CID.toString()}.data`),
+      '{"state":"temporary"}'
+    )
+    const checkpoint = JSON.stringify({
+      height: 0,
+      completedAt,
+      membershipVersion: 'a'.repeat(64),
+      attestedPeers: 0
+    })
+    await writeFile(join(legacy, 'datastore', 'adm', 'health', 'checkpoint.data'), checkpoint)
+    await writeFile(join(explicit, 'datastore', 'adm', 'health', 'checkpoint.data'), checkpoint)
+    const legacyBlockstore = new FsBlockstore(join(legacy, 'blockstore'))
+    await legacyBlockstore.open()
+    await legacyBlockstore.put(PERSISTED_CID, PERSISTED_BYTES)
+    await legacyBlockstore.close()
+    await writeFile(
+      join(explicit, '.ipfs-node-migration.json'),
+      `${JSON.stringify({
+        version: 1,
+        sourceDirectory: await realpath(legacy),
+        targetDirectory: await realpath(explicit),
+        completedAt: 0
+      })}\n`
+    )
+
+    await assert.rejects(
+      prepareDataDirectory(explicit, {
+        explicit: true,
+        legacyDirectory: legacy,
+        membershipVersion: 'a'.repeat(64)
+      }),
+      /no copied blockstore content/
+    )
+  })
+
+  it('ignores a stale legacy symlink after a completed migration', async () => {
+    const legacy = join(directory, 'stale-legacy')
+    const explicit = join(directory, 'stale-explicit')
+    await mkdir(join(legacy, 'datastore', 'pkcs8'), { recursive: true })
+    await writeFile(join(legacy, 'datastore', 'pkcs8', 'self.data'), 'legacy-key')
+    const legacyBlockstore = new FsBlockstore(join(legacy, 'blockstore'))
+    await legacyBlockstore.open()
+    await legacyBlockstore.put(PERSISTED_CID, PERSISTED_BYTES)
+    await legacyBlockstore.close()
+    await mkdir(join(explicit, 'datastore', 'pkcs8'), { recursive: true })
+    await writeFile(join(explicit, 'datastore', 'pkcs8', 'self.data'), 'legacy-key')
+    const targetBlockstore = new FsBlockstore(join(explicit, 'blockstore'))
+    await targetBlockstore.open()
+    await targetBlockstore.put(PERSISTED_CID, PERSISTED_BYTES)
+    await targetBlockstore.close()
+
+    await prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy })
+    await symlink(join(legacy, 'datastore'), join(legacy, 'datastore', 'stale-link'))
+
+    await assert.doesNotReject(
+      prepareDataDirectory(explicit, { explicit: true, legacyDirectory: legacy })
+    )
+  })
+
+  it('reports a dangling data-directory symbolic link', async () => {
+    const dataDir = join(directory, 'dangling-data-dir')
+    await symlink(join(directory, 'missing-data-dir-target'), dataDir)
+
+    await assert.rejects(prepareDataDirectory(dataDir), /symbolic link whose target is missing/)
   })
 
   it('refuses a fallback datastore namespace that is a symbolic link', async () => {
