@@ -187,6 +187,23 @@ assert_running() {
     fail "$1"
 }
 
+# Node startup is much slower under emulated arm64. The check remains strict,
+# but gives the process time to import the runtime and prepare its stores.
+wait_for_container_condition() {
+  local container="$1" condition="$2" message="$3" deadline=$((SECONDS + 120))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if ! docker container inspect --format '{{.State.Running}}' "$container" 2>/dev/null |
+      grep -q true; then
+      fail "the container exited while ${message}"
+    fi
+    if docker exec "$container" sh -c "$condition" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  fail "timed out while ${message}"
+}
+
 # Block until the health state is one of the states listed in $1.
 wait_for_state() {
   local wanted="$1" deadline=$((SECONDS + ${2:-180})) state=""
@@ -217,9 +234,10 @@ RUNTIME_UID="$(docker exec "$CONTAINER" id -u)"
 RUNTIME_USER="$(docker exec "$CONTAINER" id -un)"
 [ "$RUNTIME_UID" != "0" ] || fail "the container runs as root"
 printf 'running as %s (uid %s)\n' "$RUNTIME_USER" "$RUNTIME_UID"
-docker exec "$CONTAINER" sh -c \
-  'test -d /data/blockstore && test -d /data/datastore && test ! -e /data/.adm-ipfs' ||
-  fail "the explicit container did not use /data/blockstore and /data/datastore"
+wait_for_container_condition \
+  "$CONTAINER" \
+  'test -d /data/blockstore && test -d /data/datastore && test ! -e /data/.adm-ipfs' \
+  "waiting for the explicit /data store layout"
 
 step '2/10 the legacy $HOME/storeFolder layout remains available'
 write_config "$WORKDIR/config-legacy.json5" 10 legacy
@@ -231,10 +249,11 @@ docker run -d --name "$LEGACY_CONTAINER" ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}
 sleep 3
 docker container inspect --format '{{.State.Running}}' "$LEGACY_CONTAINER" 2>/dev/null | grep -q true ||
   fail "the legacy-layout container exited immediately after start"
-docker exec "$LEGACY_CONTAINER" sh -c \
+wait_for_container_condition \
+  "$LEGACY_CONTAINER" \
   'test -d /data/.adm-ipfs/blockstore && test -d /data/.adm-ipfs/datastore &&
-   test ! -e /data/blockstore && test ! -e /data/datastore' ||
-  fail "the legacy container did not use /data/.adm-ipfs"
+   test ! -e /data/blockstore && test ! -e /data/datastore' \
+  "waiting for the legacy /data/.adm-ipfs store layout"
 docker stop --timeout 25 "$LEGACY_CONTAINER" >/dev/null
 docker rm "$LEGACY_CONTAINER" >/dev/null
 
