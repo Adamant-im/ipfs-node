@@ -116,9 +116,10 @@ export function parseRecordCid(cid: string): CID {
 /**
  * Refuse startup when a direct pin is not protected from collection.
  *
- * Helia `isPinned` reads per-block metadata. A copied `/pin/` record without
- * `/pinned-block/` leaves `pins.add` unable to rebuild protection, and garbage
- * collection can then delete the only local blocks.
+ * Helia `isPinned` reads the root block's `/pinned-block/` entry. A copied
+ * `/pin/` record without that entry leaves `pins.add` unable to rebuild
+ * protection, and garbage collection can then delete the root block. This does
+ * not walk every child block of a multi-block DAG.
  *
  * @param node Started Helia node whose pinset is about to be served
  */

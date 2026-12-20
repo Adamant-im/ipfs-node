@@ -300,17 +300,26 @@ async function existingRecordUnreadable(datastore: Datastore, key: Key): Promise
 
   try {
     await lstat(datastoreRecordPath(root, key))
-    return true
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       return false
     }
-    throw err
+    throw unreadableRecordError(kindForKey(key), err)
   }
+
+  return true
 }
 
-function unreadableRecordError(kind: string): Error {
-  return new Error(`Cannot read ${kind}: EACCES`)
+function kindForKey(key: Key): string {
+  return key.toString().includes('/pin-intent/') ? 'pin-intent marker' : 'lifecycle registry record'
+}
+
+function unreadableRecordError(kind: string, err?: unknown): Error {
+  const code =
+    err !== undefined && typeof (err as NodeJS.ErrnoException).code === 'string'
+      ? (err as NodeJS.ErrnoException).code
+      : 'UNREADABLE'
+  return new Error(`Cannot read ${kind}: ${code}`)
 }
 
 /**

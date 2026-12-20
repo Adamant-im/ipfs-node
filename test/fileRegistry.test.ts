@@ -267,6 +267,28 @@ describe('FileRegistry', () => {
     assert.equal((await registry.get(CID_A))?.expiresAt, stored?.expiresAt)
   })
 
+  it('does not include a content identifier when the registry directory is unreadable', async () => {
+    const registry = createRegistry()
+    await registerFile(registry)
+    const recordDirectory = join(storeDir, 'datastore', 'adm', `test-${counter}`)
+    await chmod(recordDirectory, 0o000)
+
+    try {
+      await assert.rejects(
+        () => registry.get(CID_A),
+        (err: unknown) => {
+          return (
+            err instanceof Error &&
+            /Cannot read lifecycle registry record: EACCES/.test(err.message) &&
+            !err.message.includes(CID_A)
+          )
+        }
+      )
+    } finally {
+      await chmod(recordDirectory, 0o700)
+    }
+  })
+
   it('reports the record a registration replaced', async () => {
     // Read before the write, the baseline is a guess: another upload can adopt
     // the CID in between, and a rollback restoring the guess would erase it

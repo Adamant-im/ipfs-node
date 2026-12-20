@@ -27,7 +27,7 @@ export interface HealthCheckpointAttemptResult extends HealthEvidence {
  * Run the pure portion of one health checkpoint after collecting immutable evidence.
  *
  * The readers run synchronously before peer attestation. Copying the storage
- * fields here and inside {@link collectHealthEvidence} prevents later cache
+ * and repair fields inside {@link collectHealthEvidence} prevents later cache
  * updates from moving evidence ahead of the attempt's timestamp.
  *
  * @param options Policy, runtime state, and bounded evidence readers

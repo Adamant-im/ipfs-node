@@ -102,8 +102,9 @@ Notes on the less obvious entries:
   when the source has blocks, and it requires the same peer key plus byte-for-byte matching
   current-membership checkpoint, repair evidence, lifecycle records, pin-intent markers, and pin
   metadata. A completed migration writes `.ipfs-node-migration.json` only after a populated source
-  passed those checks. It is not a full comparison of every block. Copy and independently verify
-  the complete legacy directory before changing `dataDir`; see
+  passed those checks. Later restarts keep the identity and selected-store checks and allow mutable
+  lifecycle, pin, and repair drift. It is not a full comparison of every block. Copy and
+  independently verify the complete legacy directory before changing `dataDir`; see
   [Persistence](/operations/persistence).
 - `nodes` is more than a peer list. The same multiaddrs form the libp2p connection-manager allow
   list, and durable replication and health attestations are accepted only from those peers. Listing

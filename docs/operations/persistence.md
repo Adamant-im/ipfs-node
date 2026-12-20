@@ -20,7 +20,7 @@ other, and restoring a subset of them produces a node that misreports its own st
 | Pin-intent markers               | `datastore/` under `/adm/pin-intent`       | The ability to tell a crashed upload from legacy content               |
 | Health checkpoint                | `datastore/` at `/adm/health/checkpoint`   | Checkpoint height; the node restarts the epoch from `0`                |
 | Repair cursor and cycle evidence | `datastore/` at `/adm/health/repair-cycle` | Repair progress; the next cycle starts over and publishes no coverage  |
-| Completed migration marker       | `.ipfs-node-migration.json` in the root    | Later starts re-compare mutable state against a stale rollback copy    |
+| Completed migration marker       | `.ipfs-node-migration.json` in the root    | Later starts allow mutable drift and still check identity and content  |
 
 ## Where it lives
 
@@ -41,11 +41,16 @@ paths, refuses a symbolic-link store root and any symbolic link below the select
 verifies that the process can open and write them before Helia starts. It does not silently chmod an
 existing operator-managed directory or mount.
 
-On every start, the selected store must keep `/pkcs8/self` when the remaining datastore already
-shows an initialized node, must keep per-block pin metadata when direct pins exist, and must keep a
-non-empty blockstore when pins or locally held registry records still require content. Unreadable
-lifecycle or pin-intent records abort startup. These selected-store checks also run when the legacy
-directory is absent, which is the usual case after a move to another host.
+On every start, the selected store must keep `/pkcs8/self` when the remaining datastore or
+blockstore already shows an initialized node, must keep per-block pin metadata when direct pins
+exist, and must keep a non-empty blockstore when pins or locally held registry records still require
+content. Unreadable lifecycle or pin-intent records abort startup. These selected-store checks also
+run when the legacy directory is absent, which is the usual case after a move to another host. The
+pin check verifies the root block recorded by Helia `isPinned`; it does not walk every child block
+of a multi-block DAG. A fallback path that omits `dataDir` keeps the previous behavior for a
+malformed checkpoint or repair record: startup continues and the node treats that record as absent.
+That fallback still refuses an actual blockstore wipe when pins or locally held records remain, and
+it refuses a datastore namespace whose root is a symbolic link.
 
 If a populated legacy directory is still present, startup applies bounded migration checks. During
 the initial copy, a target cannot have an empty blockstore when the legacy blockstore contains an
@@ -53,11 +58,12 @@ actual block, and empty shard directories do not count as blocks. The target mus
 peer key; current-membership checkpoint, repair evidence, lifecycle records, pin-intent markers,
 direct-pin metadata, and per-block pin metadata must match byte-for-byte. Repair evidence is
 compared even when the source policy is no longer the selected policy. A populated source that
-passed those checks writes `.ipfs-node-migration.json`. An empty legacy directory does not. The
-marker lets a later restart allow legitimate lifecycle and garbage-collection drift only after the
-target checkpoint has advanced. Identity is still compared while the source remains visible, and a
-marker alone cannot open an incomplete copy. The marker also means the old copy is no longer
-authoritative; keep rollback safety under operator control as described below.
+passed those checks writes `.ipfs-node-migration.json`. An empty legacy directory does not. After
+that marker exists, later restarts compare identity and still refuse an empty target blockstore
+while the source has blocks, unless the target no longer requires local content and its checkpoint
+is newer than the marker. Mutable lifecycle, pin, and repair changes are allowed, including after a
+membership change. A marker alone cannot open an incomplete copy. The marker also means the old copy
+is no longer authoritative; keep rollback safety under operator control as described below.
 
 These checks do not enumerate every legacy CID or compare block contents. They do, however, walk
 the selected blockstore and datastore trees to reject nested links, and during the first migration

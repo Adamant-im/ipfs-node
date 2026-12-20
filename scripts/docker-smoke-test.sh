@@ -11,13 +11,15 @@
 # It verifies that the image
 #
 #   1. starts from a mounted explicit data directory and does not run as root
-#   2. preserves the legacy $HOME/storeFolder container layout in a separate volume
-#   3. reaches the documented "ready" state, with "starting" observed first
-#   4. accepts an upload and returns the same bytes on download
-#   5. honours a configuration override without a rebuild
-#   6. keeps content and the libp2p peer identity across container replacement
+#   2. keeps the legacy $HOME/storeFolder layout available in a separate volume
+#   3. reports a documented health state
+#   4. reaches the documented ready state
+#   5. agrees with its bundled health check
+#   6. uploads and downloads a file through the documented API
 #   7. shuts down gracefully on SIGTERM
-#   8. carries no configuration secret in its layers, history, or metadata
+#   8. keeps content, peer identity, and state across container replacement
+#   9. applies configuration overrides without rebuilding the image
+#   10. carries no configuration secret in the image
 #
 # Requires: docker, curl, node. Everything it creates is removed on exit.
 

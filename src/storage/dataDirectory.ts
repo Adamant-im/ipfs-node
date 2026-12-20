@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
+import { constants, type Dirent } from 'node:fs'
 import {
   access,
   lstat,
@@ -13,7 +13,7 @@ import {
   writeFile
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { NextToLast } from 'blockstore-fs/sharding'
 import { Key } from 'interface-datastore'
 import { CID } from 'multiformats/cid'
@@ -136,6 +136,56 @@ function hasControlCharacter(value: string): boolean {
 
 function namespacePath(dataDirectory: string, namespace: string): string {
   return join(dataDirectory, 'datastore', ...namespace.split('/'))
+}
+
+async function classifyEntry(
+  entry: Dirent,
+  entryPath: string
+): Promise<'directory' | 'symlink' | 'file' | 'other'> {
+  if (entry.isSymbolicLink()) return 'symlink'
+  if (entry.isDirectory()) return 'directory'
+  if (entry.isFile()) return 'file'
+
+  // Some Linux filesystems report DT_UNKNOWN, so Dirent predicates are not enough.
+  const stats = await lstat(entryPath)
+  if (stats.isSymbolicLink()) return 'symlink'
+  if (stats.isDirectory()) return 'directory'
+  if (stats.isFile()) return 'file'
+  return 'other'
+}
+
+async function resolveProspectivePath(path: string): Promise<string> {
+  const missing: string[] = []
+  let current = resolve(path)
+
+  for (;;) {
+    try {
+      const resolved = await realpath(current)
+      return missing.length === 0 ? resolved : join(resolved, ...missing)
+    } catch (err) {
+      if (!isMissing(err)) {
+        throw storageFailure('resolve data directory', err)
+      }
+      const parent = dirname(current)
+      if (parent === current) {
+        throw storageFailure('resolve data directory', err)
+      }
+      missing.unshift(basename(current))
+      current = parent
+    }
+  }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path)
+    return true
+  } catch (err) {
+    if (isMissing(err)) {
+      return false
+    }
+    throw storageFailure('inspect data directory', err)
+  }
 }
 
 /**
@@ -262,11 +312,12 @@ async function inspectPersistentDirectory(
       const entries = await opendir(current)
       for await (const entry of entries) {
         const entryPath = join(entry.parentPath, entry.name)
-        if (entry.isDirectory()) {
+        const entryKind = await classifyEntry(entry, entryPath)
+        if (entryKind === 'directory') {
           pending.push(entryPath)
-        } else if (entry.isSymbolicLink()) {
+        } else if (entryKind === 'symlink') {
           throw new DataDirectoryError(`Persistent ${kind} contains a symbolic link`)
-        } else if (entry.isFile()) {
+        } else if (entryKind === 'file') {
           if (kind === 'datastore') {
             hasEntries ||= entry.name.endsWith('.data')
           } else if (entry.name.endsWith(BLOCK_SHARDING.extension)) {
@@ -374,30 +425,62 @@ async function readOptionalDatastoreValue(
 }
 
 async function readOptionalCheckpoint(
-  dataDirectory: string
+  dataDirectory: string,
+  strict = true
 ): Promise<DatastoreRecord & { checkpoint?: HealthCheckpoint }> {
   const value = await readOptionalDatastoreValue(dataDirectory, CHECKPOINT_KEY)
   if (value === null) {
     return { exists: false }
   }
 
-  const parsed = parseCheckpointShape(decodeJsonRecord(value, '/adm/health/checkpoint'))
+  let parsedShape: unknown
+  try {
+    parsedShape = JSON.parse(decoder.decode(value)) as unknown
+  } catch {
+    if (!strict) {
+      return { exists: true, bytes: value }
+    }
+    throw new DataDirectoryError(
+      'Cannot parse persistent datastore record "/adm/health/checkpoint"'
+    )
+  }
+
+  const parsed = parseCheckpointShape(parsedShape)
   if (parsed === null) {
+    if (!strict) {
+      return { exists: true, bytes: value }
+    }
     throw new DataDirectoryError('Persistent checkpoint "/adm/health/checkpoint" is malformed')
   }
   return { exists: true, bytes: value, checkpoint: parsed }
 }
 
 async function readOptionalRepairEvidence(
-  dataDirectory: string
+  dataDirectory: string,
+  strict = true
 ): Promise<DatastoreRecord & { evidence?: RepairCycleEvidence }> {
   const value = await readOptionalDatastoreValue(dataDirectory, REPAIR_STATE_KEY)
   if (value === null) {
     return { exists: false }
   }
 
-  const parsed = parseEvidenceShape(decodeJsonRecord(value, '/adm/health/repair-cycle'))
+  let parsedShape: unknown
+  try {
+    parsedShape = JSON.parse(decoder.decode(value)) as unknown
+  } catch {
+    if (!strict) {
+      return { exists: true, bytes: value }
+    }
+    throw new DataDirectoryError(
+      'Cannot parse persistent datastore record "/adm/health/repair-cycle"'
+    )
+  }
+
+  const parsed = parseEvidenceShape(parsedShape)
   if (parsed === null) {
+    if (!strict) {
+      return { exists: true, bytes: value }
+    }
     throw new DataDirectoryError(
       'Persistent repair-cycle evidence "/adm/health/repair-cycle" is malformed'
     )
@@ -483,6 +566,21 @@ async function* iterateNamespaceEntries(
   const pending = [root]
   const visited = new Set<string>()
 
+  try {
+    const rootStats = await lstat(root)
+    if (rootStats.isSymbolicLink()) {
+      throw new DataDirectoryError(`Datastore namespace "${namespace}" must not be a symbolic link`)
+    }
+  } catch (err) {
+    if (err instanceof DataDirectoryError) {
+      throw err
+    }
+    if (isMissing(err)) {
+      return
+    }
+    throw storageFailure('inspect datastore namespace', err, namespace)
+  }
+
   while (pending.length > 0) {
     const current = pending.pop()
     if (current === undefined) continue
@@ -503,19 +601,31 @@ async function* iterateNamespaceEntries(
     } catch (err) {
       throw storageFailure('inspect datastore namespace', err, namespace)
     }
+    let canonicalRoot: string
+    try {
+      canonicalRoot = await realpath(dataDirectory)
+    } catch (err) {
+      throw storageFailure('inspect datastore namespace', err, namespace)
+    }
+    if (!isSameOrWithin(canonicalRoot, canonical)) {
+      throw new DataDirectoryError(
+        `Datastore namespace "${namespace}" resolves outside the selected data directory`
+      )
+    }
     if (visited.has(canonical)) continue
     visited.add(canonical)
 
     try {
       for await (const entry of entries) {
         const entryPath = join(entry.parentPath, entry.name)
-        if (entry.isDirectory()) {
+        const entryKind = await classifyEntry(entry, entryPath)
+        if (entryKind === 'directory') {
           pending.push(entryPath)
-        } else if (entry.isSymbolicLink()) {
+        } else if (entryKind === 'symlink') {
           throw new DataDirectoryError(
             `Datastore namespace "${namespace}" contains a symbolic link`
           )
-        } else if (entry.isFile() && entry.name.endsWith('.data')) {
+        } else if (entryKind === 'file' && entry.name.endsWith('.data')) {
           yield { name: relative(root, entryPath), path: entryPath }
         }
       }
@@ -637,14 +747,57 @@ async function selectedStoreRequiresLocalContent(dataDirectory: string): Promise
   return false
 }
 
-async function storeLooksInitialized(dataDirectory: string): Promise<boolean> {
+async function blockstoreHasActualBlocks(dataDirectory: string): Promise<boolean> {
+  const root = join(dataDirectory, 'blockstore')
+  const pending = [root]
+
+  while (pending.length > 0) {
+    const current = pending.pop()
+    if (current === undefined) continue
+
+    let entries
+    try {
+      entries = await opendir(current)
+    } catch (err) {
+      if (isMissing(err) && current === root) {
+        return false
+      }
+      throw storageFailure('read persistent blockstore', err)
+    }
+
+    for await (const entry of entries) {
+      const entryPath = join(entry.parentPath, entry.name)
+      const entryKind = await classifyEntry(entry, entryPath)
+      if (entryKind === 'directory') {
+        pending.push(entryPath)
+      } else if (entryKind === 'file' && entry.name.endsWith(BLOCK_SHARDING.extension)) {
+        try {
+          const cid = BLOCK_SHARDING.decode(entry.name)
+          const encoded = BLOCK_SHARDING.encode(cid)
+          if (relative(root, entryPath) === join(encoded.dir, encoded.file)) {
+            return true
+          }
+        } catch {
+          // A non-block file does not count as content.
+        }
+      }
+    }
+  }
+
+  return false
+}
+
+async function storeLooksInitialized(dataDirectory: string, strict = true): Promise<boolean> {
+  if (await blockstoreHasActualBlocks(dataDirectory)) {
+    return true
+  }
   if ((await readOptionalDatastoreValue(dataDirectory, INFO_SELF_KEY)) !== null) {
     return true
   }
-  if ((await readOptionalCheckpoint(dataDirectory)).exists) {
+  if ((await readOptionalCheckpoint(dataDirectory, strict)).exists) {
     return true
   }
-  if ((await readOptionalRepairEvidence(dataDirectory)).exists) {
+  if ((await readOptionalRepairEvidence(dataDirectory, strict)).exists) {
     return true
   }
   for (const namespace of [
@@ -660,12 +813,12 @@ async function storeLooksInitialized(dataDirectory: string): Promise<boolean> {
   return false
 }
 
-async function assertSelectedIdentity(dataDirectory: string): Promise<void> {
+async function assertSelectedIdentity(dataDirectory: string, strict = true): Promise<void> {
   const identity = await readOptionalDatastoreValue(dataDirectory, SELF_KEY)
   if (identity !== null) {
     return
   }
-  if (await storeLooksInitialized(dataDirectory)) {
+  if (await storeLooksInitialized(dataDirectory, strict)) {
     throw new DataDirectoryError(
       'Selected datastore is missing the peer identity of an already initialized store. ' +
         'Restore datastore/pkcs8/self.data before startup.'
@@ -686,11 +839,8 @@ async function assertSelectedPinProtection(dataDirectory: string): Promise<void>
   }
 }
 
-async function assertSelectedLocalContent(
-  dataDirectory: string,
-  store: PersistentStoreState
-): Promise<void> {
-  if (store.blockstore.hasEntries) {
+async function assertSelectedLocalContent(dataDirectory: string): Promise<void> {
+  if (await blockstoreHasActualBlocks(dataDirectory)) {
     return
   }
   if (await selectedStoreRequiresLocalContent(dataDirectory)) {
@@ -704,12 +854,13 @@ async function assertSelectedLocalContent(
 async function assertSelectedOperationalState(
   dataDirectory: string,
   membershipVersion?: string,
-  repairPolicy?: string
+  repairPolicy?: string,
+  strict = true
 ): Promise<void> {
   const now = Date.now()
   const [checkpointRecord, repairRecord] = await Promise.all([
-    readOptionalCheckpoint(dataDirectory),
-    readOptionalRepairEvidence(dataDirectory)
+    readOptionalCheckpoint(dataDirectory, strict),
+    readOptionalRepairEvidence(dataDirectory, strict)
   ])
   const checkpoint = checkpointRecord.checkpoint
   const repair = repairRecord.evidence
@@ -739,14 +890,14 @@ async function assertSelectedOperationalState(
 
 async function assertSelectedStoreIntegrity(
   dataDirectory: string,
-  store: PersistentStoreState,
   membershipVersion?: string,
-  repairPolicy?: string
+  repairPolicy?: string,
+  strict = true
 ): Promise<void> {
-  await assertSelectedOperationalState(dataDirectory, membershipVersion, repairPolicy)
-  await assertSelectedIdentity(dataDirectory)
+  await assertSelectedOperationalState(dataDirectory, membershipVersion, repairPolicy, strict)
+  await assertSelectedIdentity(dataDirectory, strict)
   await assertSelectedPinProtection(dataDirectory)
-  await assertSelectedLocalContent(dataDirectory, store)
+  await assertSelectedLocalContent(dataDirectory)
   await assertNamespaceReadable(dataDirectory, REGISTRY_NAMESPACE)
   await assertNamespaceReadable(dataDirectory, PIN_INTENT_NAMESPACE)
 }
@@ -759,27 +910,28 @@ function migrationMatches(
   return marker?.sourceDirectory === sourceDirectory && marker.targetDirectory === targetDirectory
 }
 
-async function targetHasAdvanced(
+async function assertPostMigrationSourceGuard(
   targetDirectory: string,
-  sourceDirectory: string,
-  membershipVersion?: string
-): Promise<boolean> {
-  const [targetCheckpoint, sourceCheckpoint] = await Promise.all([
-    readOptionalCheckpoint(targetDirectory),
-    readOptionalCheckpoint(sourceDirectory)
-  ])
-  const target = targetCheckpoint.checkpoint
-  const source = sourceCheckpoint.checkpoint
-  if (target === undefined) {
-    return false
+  legacyDirectory: string,
+  marker: MigrationMarker
+): Promise<void> {
+  if (
+    !(await blockstoreHasActualBlocks(legacyDirectory)) ||
+    (await blockstoreHasActualBlocks(targetDirectory))
+  ) {
+    return
   }
-  if (membershipVersion !== undefined && target.membershipVersion !== membershipVersion) {
-    return false
+
+  const targetCheckpoint = await readOptionalCheckpoint(targetDirectory)
+  const operated =
+    targetCheckpoint.checkpoint !== undefined &&
+    targetCheckpoint.checkpoint.completedAt > marker.completedAt
+  if ((await selectedStoreRequiresLocalContent(targetDirectory)) || !operated) {
+    throw new DataDirectoryError(
+      'Selected data directory has no copied blockstore content while the legacy directory is ' +
+        'populated. Copy the complete legacy directory and retry.'
+    )
   }
-  if (source === undefined) {
-    return true
-  }
-  return target.completedAt > source.completedAt || target.height > source.height
 }
 
 async function assertIdentityMatch(
@@ -984,9 +1136,10 @@ async function verifyWritable(dataDirectory: string): Promise<void> {
  * Create and verify the effective persistent directory before Helia starts.
  *
  * When an explicit directory is selected next to a populated legacy store, an
- * empty or uninitialized target is refused. A migration must copy the complete
- * store first because the peer key, content, and operational state are one
- * consistency unit.
+ * empty or uninitialized target is refused. The first copy must match the
+ * source identity and operational records. After `.ipfs-node-migration.json`
+ * exists, later starts keep identity and selected-store checks and allow
+ * mutable lifecycle, pin, and repair drift.
  *
  * @param dataDirectory Effective directory used for both stores
  * @param options Preparation mode and optional migration consistency settings
@@ -1014,14 +1167,46 @@ export async function prepareDataDirectory(
     )
   }
 
-  await ensureDirectory(selectedPath)
-
-  let canonicalDirectory: string
-  try {
-    canonicalDirectory = await realpath(selectedPath)
-  } catch (err) {
-    throw storageFailure('resolve data directory', err)
+  const prospectiveDirectory = await resolveProspectivePath(selectedPath)
+  let canonicalLegacy: string | undefined
+  if (legacyPath !== undefined) {
+    try {
+      canonicalLegacy = await realpath(legacyPath)
+    } catch (err) {
+      if (!isMissing(err)) {
+        throw storageFailure('resolve legacy data directory', err)
+      }
+    }
   }
+
+  const sameLexicalPath = legacyPath !== undefined && legacyPath === selectedPath
+  if (
+    canonicalLegacy !== undefined &&
+    !sameLexicalPath &&
+    isWithin(canonicalLegacy, prospectiveDirectory)
+  ) {
+    throw new DataDirectoryError(
+      'Selected data directory resolves below the legacy directory. ' +
+        'Use the exact legacy path or choose a separate target outside it.'
+    )
+  }
+  if (
+    canonicalLegacy !== undefined &&
+    canonicalLegacy === prospectiveDirectory &&
+    !sameLexicalPath
+  ) {
+    throw new DataDirectoryError(
+      'Selected data directory resolves to the legacy directory. ' +
+        'Use the exact legacy path or a separate path for migrated state.'
+    )
+  }
+
+  const selectedExists = await pathExists(selectedPath)
+  if (selectedExists) {
+    await ensureDirectory(selectedPath)
+  }
+
+  const canonicalDirectory = selectedExists ? await realpath(selectedPath) : prospectiveDirectory
 
   if (options.explicit && isRootPath(canonicalDirectory)) {
     throw new DataDirectoryError('Data directory resolves to the filesystem root')
@@ -1030,37 +1215,8 @@ export async function prepareDataDirectory(
   let sameAsLegacy = false
   let migrationToRecord: { sourceDirectory: string; targetDirectory: string } | undefined
   const rejectSymlinkRoot = options.explicit
+  const strictRecords = options.explicit
   if (legacyPath !== undefined) {
-    let canonicalLegacy: string | undefined
-    try {
-      canonicalLegacy = await realpath(legacyPath)
-    } catch (err) {
-      if (!isMissing(err)) {
-        throw storageFailure('resolve legacy data directory', err)
-      }
-    }
-
-    const sameLexicalPath = legacyPath === selectedPath
-    if (
-      canonicalLegacy !== undefined &&
-      !sameLexicalPath &&
-      isWithin(canonicalLegacy, canonicalDirectory)
-    ) {
-      throw new DataDirectoryError(
-        'Selected data directory resolves below the legacy directory. ' +
-          'Use the exact legacy path or choose a separate target outside it.'
-      )
-    }
-    if (
-      canonicalLegacy !== undefined &&
-      canonicalLegacy === canonicalDirectory &&
-      !sameLexicalPath
-    ) {
-      throw new DataDirectoryError(
-        'Selected data directory resolves to the legacy directory. ' +
-          'Use the exact legacy path or a separate path for migrated state.'
-      )
-    }
     sameAsLegacy =
       canonicalLegacy !== undefined && canonicalLegacy === canonicalDirectory && sameLexicalPath
 
@@ -1074,79 +1230,54 @@ export async function prepareDataDirectory(
     if (canonicalLegacy !== undefined && !sameAsLegacy) {
       const marker = await readMigrationMarker(selectedPath)
       const completed = migrationMatches(marker, canonicalLegacy, canonicalDirectory)
-      const advanced = completed
-        ? await targetHasAdvanced(selectedPath, legacyPath, options.membershipVersion)
-        : false
-
-      if (!completed || !advanced) {
-        const legacyStore = await inspectPersistentStore(
+      const legacyStore = await inspectPersistentStore(legacyPath, undefined, undefined, true, true)
+      if (!completed || marker === null) {
+        await assertMigrationIntegrity(
+          selectedPath,
           legacyPath,
-          undefined,
-          undefined,
-          true,
-          true
+          targetStore,
+          legacyStore,
+          options.membershipVersion,
+          options.repairPolicyVersion
         )
-        if (!completed) {
-          await assertMigrationIntegrity(
-            selectedPath,
-            legacyPath,
-            targetStore,
-            legacyStore,
-            options.membershipVersion,
-            options.repairPolicyVersion
-          )
-          if (isPopulated(legacyStore)) {
-            migrationToRecord = {
-              sourceDirectory: canonicalLegacy,
-              targetDirectory: canonicalDirectory
-            }
+        if (isPopulated(legacyStore)) {
+          migrationToRecord = {
+            sourceDirectory: canonicalLegacy,
+            targetDirectory: canonicalDirectory
           }
-        } else {
-          await assertIdentityMatch(selectedPath, legacyPath)
-          await assertMigrationIntegrity(
-            selectedPath,
-            legacyPath,
-            targetStore,
-            legacyStore,
-            options.membershipVersion,
-            options.repairPolicyVersion
-          )
         }
       } else {
         await assertIdentityMatch(selectedPath, legacyPath)
+        await assertPostMigrationSourceGuard(selectedPath, legacyPath, marker)
       }
     }
 
     await assertSelectedStoreIntegrity(
       selectedPath,
-      targetStore,
       options.membershipVersion,
-      options.repairPolicyVersion
+      options.repairPolicyVersion,
+      strictRecords
     )
   } else if (options.explicit) {
-    const targetStore = await inspectPersistentStore(
-      selectedPath,
-      canonicalDirectory,
-      undefined,
-      true,
-      true
-    )
+    await inspectPersistentStore(selectedPath, canonicalDirectory, undefined, true, true)
     await assertSelectedStoreIntegrity(
       selectedPath,
-      targetStore,
       options.membershipVersion,
       options.repairPolicyVersion
     )
   } else {
-    const targetStore = await inspectPersistentStore(selectedPath)
+    await inspectPersistentStore(selectedPath)
     await assertSelectedStoreIntegrity(
       selectedPath,
-      targetStore,
       options.membershipVersion,
-      options.repairPolicyVersion
+      options.repairPolicyVersion,
+      false
     )
   }
 
+  if (!selectedExists) {
+    await ensureDirectory(selectedPath)
+  }
   await ensureStoreDirectories(selectedPath)
 
   if (options.explicit && !sameAsLegacy) {
