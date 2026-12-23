@@ -201,7 +201,9 @@ Every option, default, and cross-field rule, plus the migration notes for `autoP
 | Authenticated user   | None                                                                                                                                                      | The service has no end-user identity or session layer                                                                                                                                       |
 
 CORS is a browser control and is never treated as authentication. Exact `app://`
-origins can be listed for a desktop client; they are not in the default set.
+origins can be listed for a desktop client; they are not in the default set. `https://localhost`,
+the origin of an Android app built with Capacitor, is in `config.default.json5`; a running node
+needs it added to its own config file.
 `GET /api/helia/routing/findProviders/:cid` no longer exists: provider lookup requires content
 routing, and this deployment intentionally runs none.
 

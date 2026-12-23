@@ -67,6 +67,9 @@
       // data:, and some file: documents — not Tor-specific. See docs/guide/security.md.
       // 'null',
       // 'app://.',
+      // Android app built with Capacitor. A remote website cannot have this origin; other
+      // hybrid apps on the same phone can. See docs/guide/security.md.
+      'https://localhost',
       'http://localhost:8080'
     ]
   },

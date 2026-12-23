@@ -200,8 +200,10 @@ Matching for the rule `https://*.adamant.im`:
 
 An exact entry matches that origin and nothing else. A request that carries no `Origin` header is
 allowed through: those are non-browser clients such as `curl`, server-to-server calls, monitoring
-probes, and mobile applications, which the browser origin model never governed. A probe can therefore
-be green while a browser or desktop renderer shows the node offline; see
+probes, and native mobile applications, which the browser origin model never governed. A hybrid
+mobile application runs its pages in a WebView and does send `Origin`; see
+[Android `https://localhost` origin](#android-https-localhost-origin). A probe can therefore be green
+while a browser, desktop renderer, or WebView shows the node offline; see
 [Troubleshooting](/operations/troubleshooting).
 
 ### Desktop `app://` origins
@@ -222,6 +224,36 @@ the list every deployment should copy. A PWA on `https://msg.adamant.im` is cove
 document that made the request, so allowing `app://.` does not let an arbitrary website read the
 API. It does let any local application that registered the `app` scheme. That is why the entry is
 an explicit opt-in rather than a default.
+
+### Android `https://localhost` origin
+
+An Android application built with Capacitor serves its bundled pages to its own WebView from
+`https://localhost`, unless `server.androidScheme` or `server.hostname` was changed. Every API call
+from those pages carries `Origin: https://localhost`. The official ADAMANT Android build does this.
+The entry is enabled in `config.default.json5` and commented out in `docker/config.example.json5`.
+
+The origin names the user's own device, not one application. These can use it:
+
+- any other hybrid application on the same phone that keeps the same defaults, including Capacitor
+  and Cordova applications. The node cannot tell them apart.
+- a page from an HTTPS server on port 443 of the user's own machine, if the browser trusts its
+  certificate
+
+These cannot:
+
+- a website on any other host. `localhost` resolves to the visitor's own device, and no public
+  certificate authority issues a certificate for it.
+- a page on `http://localhost`, `https://localhost:8443`, or `http://localhost:8080`. Scheme and
+  port are part of the origin, so each needs its own entry.
+
+A page that has this origin can read public responses and upload within the normal limits, from the
+user's network address. That matters most for a node that only a private network can reach. Native
+code gains nothing, because it is not subject to CORS and can already call the API. Administrative
+routes still require the API key.
+
+This is narrower than `null`, which any website can produce with a sandboxed frame, and narrower
+than a wildcard over a public hosting domain, where anyone can publish a page. Remove the entry on a
+node that serves no Android application.
 
 ### Opaque `null` origin
 

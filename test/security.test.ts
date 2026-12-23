@@ -47,6 +47,23 @@ describe('CORS origin policy', () => {
     assert.equal(matches('app://user@.'), false)
   })
 
+  it('accepts the Android WebView origin and no other localhost origin', () => {
+    const android = createOriginMatcher(['https://localhost'])
+
+    assert.equal(android('https://localhost'), true)
+    assert.equal(android('http://localhost'), false)
+    assert.equal(android('http://localhost:8080'), false)
+    assert.equal(android('https://localhost:8443'), false)
+    assert.equal(android('https://127.0.0.1'), false)
+    assert.equal(android('https://app.localhost'), false)
+    assert.equal(android('https://localhost.evil.example'), false)
+    assert.equal(android('https://user@localhost'), false)
+    assert.equal(android('app://localhost'), false)
+    assert.equal(android('capacitor://localhost'), false)
+    assert.equal(android('null'), false)
+    assert.equal(createOriginMatcher(['http://localhost:8080'])('https://localhost'), false)
+  })
+
   it('rejects suffix confusion, paths, and unlisted schemes', () => {
     assert.equal(matches('https://adamant.im.evil.example'), false)
     assert.equal(matches('https://adamant.im'), false)
@@ -93,6 +110,9 @@ describe('CORS origin policy', () => {
     assert.throws(() => createOriginMatcher(['APP://.']))
     assert.throws(() => createOriginMatcher(['file:///']))
     assert.throws(() => createOriginMatcher(['app://localhost:80']))
+    assert.throws(() => createOriginMatcher(['https://localhost/']))
+    assert.throws(() => createOriginMatcher(['https://localhost:443']))
+    assert.throws(() => createOriginMatcher(['capacitor://localhost']))
   })
 
   it('emits an allow-origin header only for an accepted browser origin', async () => {
@@ -213,55 +233,62 @@ describe('CORS origin policy', () => {
     }
   })
 
-  it('allows a configured app://. origin on info and upload, including preflight', async () => {
-    const app = express()
-    app.use(
-      cors({
-        origin: createCorsOriginDelegate(['https://*.adamant.im', 'app://.']),
-        credentials: false,
-        methods: ['GET', 'POST'],
-        allowedHeaders: ['content-type', 'x-api-key'],
-        maxAge: 600
-      })
-    )
-    app.get('/api/node/info', (req, res) => res.send({ ok: true }))
-    app.post('/api/file/upload', (req, res) => res.send({ ok: true }))
-    const server = await startServer(app)
+  for (const client of [
+    { name: 'desktop', origin: 'app://.', unlisted: 'app://localhost' },
+    { name: 'Android', origin: 'https://localhost', unlisted: 'https://localhost:8443' }
+  ]) {
+    it(`allows a configured ${client.name} origin on info and upload, including preflight`, async () => {
+      const app = express()
+      app.use(
+        cors({
+          origin: createCorsOriginDelegate(['https://*.adamant.im', client.origin]),
+          credentials: false,
+          methods: ['GET', 'POST'],
+          allowedHeaders: ['content-type', 'x-api-key'],
+          maxAge: 600
+        })
+      )
+      app.get('/api/node/info', (req, res) => res.send({ ok: true }))
+      app.post('/api/file/upload', (req, res) => res.send({ ok: true }))
+      const server = await startServer(app)
 
-    try {
-      const info = await fetch(`${server.url}/api/node/info`, { headers: { origin: 'app://.' } })
-      const preflight = await fetch(`${server.url}/api/file/upload`, {
-        method: 'OPTIONS',
-        headers: {
-          origin: 'app://.',
-          'access-control-request-method': 'POST',
-          'access-control-request-headers': 'content-type'
-        }
-      })
-      const upload = await fetch(`${server.url}/api/file/upload`, {
-        method: 'POST',
-        headers: { origin: 'app://.', 'content-type': 'text/plain' },
-        body: 'desktop'
-      })
-      const otherHost = await fetch(`${server.url}/api/node/info`, {
-        headers: { origin: 'app://localhost' }
-      })
-      const wildcard = await fetch(`${server.url}/api/node/info`, {
-        headers: { origin: 'https://msg.adamant.im' }
-      })
+      try {
+        const info = await fetch(`${server.url}/api/node/info`, {
+          headers: { origin: client.origin }
+        })
+        const preflight = await fetch(`${server.url}/api/file/upload`, {
+          method: 'OPTIONS',
+          headers: {
+            origin: client.origin,
+            'access-control-request-method': 'POST',
+            'access-control-request-headers': 'content-type'
+          }
+        })
+        const upload = await fetch(`${server.url}/api/file/upload`, {
+          method: 'POST',
+          headers: { origin: client.origin, 'content-type': 'text/plain' },
+          body: client.name
+        })
+        const unlisted = await fetch(`${server.url}/api/node/info`, {
+          headers: { origin: client.unlisted }
+        })
+        const wildcard = await fetch(`${server.url}/api/node/info`, {
+          headers: { origin: 'https://msg.adamant.im' }
+        })
 
-      assert.equal(info.status, 200)
-      assert.equal(info.headers.get('access-control-allow-origin'), 'app://.')
-      assert.equal(preflight.headers.get('access-control-allow-origin'), 'app://.')
-      assert.match(preflight.headers.get('access-control-allow-methods') ?? '', /POST/)
-      assert.equal(upload.status, 200)
-      assert.equal(upload.headers.get('access-control-allow-origin'), 'app://.')
-      assert.equal(otherHost.headers.get('access-control-allow-origin'), null)
-      assert.equal(wildcard.headers.get('access-control-allow-origin'), 'https://msg.adamant.im')
-    } finally {
-      await server.close()
-    }
-  })
+        assert.equal(info.status, 200)
+        assert.equal(info.headers.get('access-control-allow-origin'), client.origin)
+        assert.equal(preflight.headers.get('access-control-allow-origin'), client.origin)
+        assert.match(preflight.headers.get('access-control-allow-methods') ?? '', /POST/)
+        assert.equal(upload.status, 200)
+        assert.equal(upload.headers.get('access-control-allow-origin'), client.origin)
+        assert.equal(unlisted.headers.get('access-control-allow-origin'), null)
+        assert.equal(wildcard.headers.get('access-control-allow-origin'), 'https://msg.adamant.im')
+      } finally {
+        await server.close()
+      }
+    })
+  }
 })
 
 describe('security configuration', () => {

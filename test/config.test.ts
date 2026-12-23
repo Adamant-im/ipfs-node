@@ -281,6 +281,32 @@ describe('commented desktop CORS examples', () => {
   })
 })
 
+describe('Android CORS origin in the shipped configuration', () => {
+  const root = repoRoot()
+  const allowedOrigins = (source: string): string[] =>
+    (JSON5.parse(source) as { cors: { allowedOrigins: string[] } }).cors.allowedOrigins
+
+  it('is allowed by the default template as shipped', () => {
+    const origins = allowedOrigins(readFileSync(join(root, 'config.default.json5'), 'utf8'))
+
+    assert.equal(createOriginMatcher(origins)('https://localhost'), true)
+  })
+
+  it('stays opt-in in the neutral examples and parses once uncommented', () => {
+    const sources = [
+      readFileSync(join(root, 'docker/config.example.json5'), 'utf8'),
+      json5Fence(readFileSync(join(root, 'docs/guide/configuration.md'), 'utf8'), "// 'app://.'")
+    ]
+
+    for (const source of sources) {
+      const enabled = source.replace("// 'https://localhost',", "'https://localhost',")
+
+      assert.equal(createOriginMatcher(allowedOrigins(source))('https://localhost'), false)
+      assert.equal(createOriginMatcher(allowedOrigins(enabled))('https://localhost'), true)
+    }
+  })
+})
+
 function repoRoot(): string {
   let dir = dirname(fileURLToPath(import.meta.url))
   for (;;) {

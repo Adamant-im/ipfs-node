@@ -219,9 +219,10 @@ Both ports are declared with `EXPOSE`; publishing them is the operator's decisio
   trustless, or censorship-proof
 
 The mounted file is also where CORS lives. `docker/config.example.json5` starts from
-`http://localhost:8080` and leaves `app://.` commented. A browser on another host, and a desktop
-client that sends `Origin: app://.`, stay blocked until those entries are listed. Do not add an
-adopter's origins to the image to save that edit.
+`http://localhost:8080` and leaves `app://.` and `https://localhost` commented. A browser on another
+host, a desktop client that sends `Origin: app://.`, and an Android application that sends
+`Origin: https://localhost` stay blocked until those entries are listed. Do not add an adopter's
+origins to the image to save that edit.
 
 Reverse proxy settings, `trustProxy`, CORS, and administrative key handling are covered in
 [Security](/guide/security). The same proxy and origin rules apply on a test network and on a public
@@ -383,6 +384,6 @@ release.
 The script keeps `trustProxy: false` and a single `http://localhost:8080` origin, then calls the
 published port with `curl` and no `Origin` header. That matches a direct probe. It does not
 terminate TLS, does not forward `X-Forwarded-For`, and does not check `Access-Control-Allow-Origin`,
-so a green run does not prove reverse-proxy client identity or desktop CORS. Those are settings in
+so a green run does not prove reverse-proxy client identity or app CORS. Those are settings in
 the mounted file, not in the image. The comment above `trustProxy` in
 `scripts/docker-smoke-test.sh` records the same limit.
