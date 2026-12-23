@@ -164,12 +164,19 @@ For a deployment that browsers and a desktop client both call:
 - list each web origin, or one `https://*.example.org` wildcard, for the pages that call the API
 - add `app://.` only when a desktop build sends that origin. The official ADAMANT Electron build
   does. Another build may send `app://localhost` or `app://<host>` instead; add that exact string.
-- leave the desktop entry out until those clients are in scope. [ADAMANT Messenger](/guide/adamant-messenger)
-  shows one adopter's set, not a list to copy.
+- add `https://localhost` when an Android application built with Capacitor calls the API. That is
+  its default origin. `http://localhost:8080` does not cover it, and `https://localhost:443` is
+  rejected because it is not canonical.
+- leave the desktop and Android entries out until those clients are in scope.
+  [ADAMANT Messenger](/guide/adamant-messenger) shows one adopter's set, not a list to copy.
 
 `app://` is not a web origin a page on `https://` can set. Allowing it lets any local application
-that registered the `app` scheme read responses in a browser engine. The threat model is in
-[Security](/guide/security).
+that registered the `app` scheme read responses in a browser engine. `https://localhost` is limited
+in a similar way: a remote website cannot have it, but other hybrid applications on the same phone
+and a local HTTPS server on port 443 can. The threat model is in [Security](/guide/security#cors).
+
+A change to `config.default.json5` never reaches a running node. When a release adds an origin
+there, add it to the file the node actually loads, then restart the node.
 
 A request without an `Origin` header is treated as a non-browser request and is allowed. CORS is a
 browser-side control: it does not authenticate anything, and it does not restrict `curl` or any
@@ -507,10 +514,12 @@ its node reports at `GET /api/node/details`, and use the reachable address of th
   cors: {
     // Replace with the origins of your own application.
     // Uncomment 'app://.', including its comma, only for a desktop client that
-    // sends that origin.
+    // sends that origin. Do the same with 'https://localhost' for an Android
+    // app built with Capacitor.
     allowedOrigins: [
       'https://app.example.org',
       // 'app://.',
+      // 'https://localhost',
       'https://*.example.org'
     ]
   },

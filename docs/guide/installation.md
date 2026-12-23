@@ -290,9 +290,10 @@ A numeric hop count is accepted only for a fixed topology where every path to th
 crosses exactly that many trusted hops. The blanket value `true` is rejected, because a client
 could then spoof `X-Forwarded-For` whenever the last proxy does not overwrite it.
 
-Browsers and desktop clients also need their `Origin` listed in `cors.allowedOrigins`. A page on
-`https://app.example.org` needs that origin or a matching wildcard. The official ADAMANT Electron
-build sends `app://.`; add that exact entry only on nodes that serve it. Probes that omit `Origin`,
+Browsers, desktop clients, and hybrid Android applications also need their `Origin` listed in
+`cors.allowedOrigins`. A page on `https://app.example.org` needs that origin or a matching wildcard.
+The official ADAMANT Electron build sends `app://.`, and the official Android build sends
+`https://localhost`; add each exact entry only on nodes that serve it. Probes that omit `Origin`,
 including `curl` and Zabbix, are not subject to CORS, so a green health check does not prove the
 app can read the response. The checklist is in [Security](/guide/security).
 

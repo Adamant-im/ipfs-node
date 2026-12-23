@@ -56,8 +56,15 @@
     // cannot forge `app://`;
     // any local app that registered the scheme can. Wildcards are not accepted
     // for that scheme.
+    //
+    // An Android app built with Capacitor sends `https://localhost` unless its
+    // scheme or hostname was changed. The official ADAMANT Android build does.
+    // Uncomment it, including its comma, only when this node should answer such
+    // an app. A remote website cannot have that origin; other hybrid apps on the
+    // same phone can. The port 8080 entry below does not cover it.
     allowedOrigins: [
       // 'app://.',
+      // 'https://localhost',
       'http://localhost:8080'
     ]
   },

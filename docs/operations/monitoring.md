@@ -199,8 +199,9 @@ body means the process is up. A browser or an Electron renderer sends `Origin`. 
 not allowed, the HTTP status can still be 200 while the page never sees the body: `fetch` and axios
 report a network error, and the app shows the node offline. Confirm with
 `curl -D - -H 'Origin: https://app.example.org' https://<host>/api/node/info` or, for the official
-ADAMANT desktop build, `-H 'Origin: app://.'`, and look for `Access-Control-Allow-Origin` echoing
-that value. See [Troubleshooting](/operations/troubleshooting).
+ADAMANT desktop and Android builds, `-H 'Origin: app://.'` and `-H 'Origin: https://localhost'`, and
+look for `Access-Control-Allow-Origin` echoing that value. See
+[Troubleshooting](/operations/troubleshooting).
 
 ## Staged rollouts and membership epochs
 

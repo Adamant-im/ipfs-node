@@ -79,6 +79,10 @@ Check the origin the client actually sends:
 - The official ADAMANT Electron build sends `Origin: app://.`. Other Electron builds send
   `app://localhost` or `app://<host>` when they load pages from that host. The entry has to be
   exact, and it is commented out until an operator adds it. A web wildcard does not cover it.
+- The official ADAMANT Android build, like other Capacitor applications with default settings, sends
+  `Origin: https://localhost`. `http://localhost:8080` does not cover it. The entry is in
+  `config.default.json5`, but an existing `config.json5` does not change on upgrade: add the entry
+  there and restart the node.
 - Confirm with `curl -D - -H 'Origin: app://.' https://<host>/api/node/info`. A working desktop
   origin answers `Access-Control-Allow-Origin: app://.`. A missing header with HTTP 200 is this
   failure. Injecting the header in the client hides it only until every node the client uses lists
